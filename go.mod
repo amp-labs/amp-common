@@ -2,6 +2,8 @@ module github.com/amp-labs/amp-common
 
 go 1.27.0
 
+toolchain go1.27.4
+
 require (
 	codeberg.org/miekg/dns v0.6.143
 	facette.io/natsort v0.0.0-20181210072756-2cd4dd1e2dcb

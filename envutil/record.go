@@ -120,6 +120,9 @@ type ValueReadEvent struct {
 	// Source indicates where the value came from (environment, context, or none).
 	Source Source `json:"source"`
 
+	// Sensitive is true when the variable was declared Sensitive: Value is then left empty.
+	Sensitive bool `json:"sensitive,omitempty"`
+
 	// Stack contains the call stack trace showing where the read occurred.
 	// Only populated if stack traces are enabled via EnableRecording.
 	// Omitted from JSON if empty.

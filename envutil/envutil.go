@@ -41,6 +41,8 @@ import (
 //  1. Context override (if present in ctx) -> Source=Context
 //  2. OS environment variable -> Source=Environment or None
 func get(ctx context.Context, key string) Reader[string] {
+	noteRead(key)
+
 	val, found := getEnvOverride(ctx, key)
 	if found {
 		observeEnvOverride(key, val)
@@ -78,6 +80,8 @@ func observerEnv(key string, val string, ok bool) {
 			Key:   key,
 			Value: val,
 		}
+
+		withholdSensitive(&event)
 
 		if wantStacks.Load() {
 			event.Stack = debug.Stack()
@@ -120,6 +124,8 @@ func observeEnvOverride(key string, val string) {
 			IsSet:  true,
 			Source: Context,
 		}
+
+		withholdSensitive(&event)
 
 		if wantStacks.Load() {
 			event.Stack = debug.Stack()
@@ -526,4 +532,11 @@ func String6(
 		String(ctx, key5, opts...),
 		String(ctx, key6, opts...),
 	)
+}
+
+// withholdSensitive empties a read event's value when its variable was declared Sensitive, and says so.
+func withholdSensitive(event *ValueReadEvent) {
+	if IsSensitive(event.Key) {
+		event.Value, event.Sensitive = "", true
+	}
 }

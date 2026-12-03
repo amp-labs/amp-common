@@ -34,7 +34,9 @@ func (e Reader[A]) Key() string {
 // Value returns the parsed value or an error if missing or invalid.
 func (e Reader[A]) Value() (A, error) { //nolint:ireturn
 	if e.err != nil {
-		return e.value, fmt.Errorf("%w %s: %w (given value is %v)", ErrBadEnvVar, e.key, e.err, e.value)
+		shown, err := e.shown()
+
+		return e.value, fmt.Errorf("%w %s: %w (given value is %v)", ErrBadEnvVar, e.key, err, shown)
 	}
 
 	if !e.present {
@@ -87,17 +89,30 @@ func (e Reader[A]) ValueOrElseFuncErr(f func() (A, error)) (A, error) { //nolint
 
 // ValueOrElse returns the value or a default if missing or invalid.
 // Logs a warning if there was a parsing error.
-func (e Reader[A]) ValueOrElse(v A) A { //nolint:ireturn
+func (e Reader[A]) ValueOrElse(fallback A) A { //nolint:ireturn
 	if e.present && e.err == nil {
 		return e.value
 	}
 
 	if e.err != nil {
-		slog.Warn("error reading environment variable, using fallback value",
-			"key", e.key, "value", e.value, "error", e.err, "fallback", v)
+		e.warnFallback(fallback)
 	}
 
-	return v
+	return fallback
+}
+
+// warnFallback logs that a value could not be parsed and the fallback stands. For a variable declared Sensitive it
+// logs neither the value nor the fallback, which may be a secret too.
+func (e Reader[A]) warnFallback(fallback A) {
+	shown, err := e.shown()
+
+	var logged any = fallback
+	if IsSensitive(e.key) {
+		logged = redacted
+	}
+
+	slog.Warn("error reading environment variable, using fallback value",
+		"key", e.key, "value", shown, "error", err, "fallback", logged)
 }
 
 // DoWithValue calls f with the value if present and valid, otherwise does nothing.
@@ -120,11 +135,17 @@ func (e Reader[A]) HasError() bool {
 // String returns a string representation of the Reader for debugging.
 func (e Reader[A]) String() string {
 	if e.present && e.err == nil {
+		if IsSensitive(e.key) {
+			return e.key + "=" + redacted
+		}
+
 		return fmt.Sprintf("%s=%v", e.key, e.value)
 	}
 
 	if e.err != nil {
-		return fmt.Sprintf("%s=<error: %v>", e.key, e.err)
+		_, err := e.shown()
+
+		return fmt.Sprintf("%s=<error: %v>", e.key, err)
 	}
 
 	return e.key + "=<not set>"
@@ -217,3 +238,25 @@ func Map[A any, B any](env Reader[A], f func(A) (B, error)) Reader[B] {
 		value:   val,
 	}
 }
+
+// shown is the value and parse error as they may be printed: for a variable declared Sensitive, neither carries
+// the value (a parse error's text usually quotes it: strconv.Atoi: parsing "...": invalid syntax).
+func (e Reader[A]) shown() (any, error) {
+	if !IsSensitive(e.key) {
+		return e.value, e.err
+	}
+
+	if e.err == nil {
+		return redacted, nil
+	}
+
+	return redacted, withheldError{err: e.err}
+}
+
+// withheldError hides a sensitive variable's parse error text but still unwraps to it, so errors.Is and errors.As
+// keep working.
+type withheldError struct{ err error }
+
+func (w withheldError) Error() string { return "the value could not be parsed (" + redacted + ")" }
+
+func (w withheldError) Unwrap() error { return w.err }

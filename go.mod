@@ -5,7 +5,7 @@ go 1.27.0
 toolchain go1.27.4
 
 require (
-	codeberg.org/miekg/dns v0.6.143
+	codeberg.org/miekg/dns v0.6.152
 	facette.io/natsort v0.0.0-20181210072756-2cd4dd1e2dcb
 	github.com/JustinTimperio/gpq v1.0.0-rc4
 	github.com/OneOfOne/xxhash v1.2.8

@@ -230,7 +230,8 @@ func (p *LogRequestParams) getBody(ctx context.Context, req *http.Request, body 
 		return nil, false
 	}
 
-	payload, err := printable.Request(req, body)
+	// Read no more of the body than the log keeps, so a large body is never held in memory whole.
+	payload, err := printable.Request(req, body, printable.WithReadLimit(truncationLength(p.BodyTruncationLength)))
 	if err != nil {
 		p.getLogger(ctx).Error("Error creating printable request", "error", err)
 
@@ -398,7 +399,8 @@ func (p *LogResponseParams) getBody(ctx context.Context, resp *http.Response, bo
 		return nil, false
 	}
 
-	payload, err := printable.Response(resp, body)
+	// Read no more of the body than the log keeps, so a large body is never held in memory whole.
+	payload, err := printable.Response(resp, body, printable.WithReadLimit(truncationLength(p.BodyTruncationLength)))
 	if err != nil {
 		p.getLogger(ctx).Error("Error creating printable response", "error", err)
 
@@ -785,7 +787,7 @@ func processPayload(
 	logger *slog.Logger,
 	transformBody func(ctx context.Context, payload *printable.Payload) *printable.Payload,
 	redactBody redact.BodyFunc,
-	truncationLength int64,
+	maxBodyLength int64,
 ) (*printable.Payload, bool) {
 	if transformBody != nil {
 		transformed := transformBody(ctx, payload)
@@ -811,11 +813,7 @@ func processPayload(
 		return nil, false
 	}
 
-	if truncationLength <= 0 {
-		truncationLength = DefaultTruncationLength
-	}
-
-	truncatedBody, err := payload.Truncate(truncationLength)
+	truncatedBody, err := payload.Truncate(truncationLength(maxBodyLength))
 	if err != nil {
 		logger.Error("Error truncating payload", "error", err)
 
@@ -823,4 +821,14 @@ func processPayload(
 	}
 
 	return truncatedBody, true
+}
+
+// truncationLength returns the most bytes of a body to log: configured, or DefaultTruncationLength
+// when configured is 0 or less.
+func truncationLength(configured int64) int64 {
+	if configured <= 0 {
+		return DefaultTruncationLength
+	}
+
+	return configured
 }

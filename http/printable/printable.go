@@ -320,26 +320,62 @@ func (p *Payload) GetTruncatedLength() int64 {
 	return p.Length
 }
 
+// Option changes how Request and Response read a body.
+type Option func(*options)
+
+type options struct {
+	// readLimit is the most bytes of the body to read; 0 or less means all of it.
+	readLimit int64
+}
+
+// WithReadLimit makes Request and Response read at most limit bytes of the body, so a large body
+// is never held in memory whole. The bytes read are put back in front of the rest of the body,
+// which is left unread, so whoever reads req.Body or resp.Body next still gets all of it.
+//
+// The payload of a body longer than limit holds only its first limit bytes (a few fewer when
+// that would split a UTF-8 character): TruncatedLength is the size of what it holds, and Length
+// is the body's declared size (ContentLength), or -1 when the body does not declare one.
+// A limit of 0 or less means no limit, the same as leaving the option out.
+func WithReadLimit(limit int64) Option {
+	return func(o *options) {
+		o.readLimit = limit
+	}
+}
+
+func newOptions(opts []Option) options {
+	var o options
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
+
+	return o
+}
+
 // Request creates a Payload from an HTTP request by converting its body to a printable format.
 // The body parameter can be nil, in which case it will read from req.Body. If provided,
 // the body bytes are used instead of reading from req.Body, which is useful when the body
-// has already been read or needs to be preserved for other uses.
-func Request(req *http.Request, body []byte) (*Payload, error) {
+// has already been read or needs to be preserved for other uses. Either way req.Body can still
+// be read in full afterwards. Pass WithReadLimit to read only the start of a large body.
+func Request(req *http.Request, body []byte, opts ...Option) (*Payload, error) {
 	return getBodyAsPrintable(&requestContentReader{
 		Request:   req,
 		BodyBytes: body,
-	})
+	}, newOptions(opts))
 }
 
 // Response creates a Payload from an HTTP response by converting its body to a printable format.
 // The body parameter can be nil, in which case it will read from resp.Body. If provided,
 // the body bytes are used instead of reading from resp.Body, which is useful when the body
-// has already been read or needs to be preserved for other uses.
-func Response(resp *http.Response, body []byte) (*Payload, error) {
+// has already been read or needs to be preserved for other uses. Either way resp.Body can still
+// be read in full afterwards. Pass WithReadLimit to read only the start of a large body.
+func Response(resp *http.Response, body []byte, opts ...Option) (*Payload, error) {
 	return getBodyAsPrintable(&responseContentReader{
 		Response:  resp,
 		BodyBytes: body,
-	})
+	}, newOptions(opts))
 }
 
 // requestContentReader is an internal adapter for reading HTTP request bodies.
@@ -371,6 +407,20 @@ func (r *requestContentReader) GetHeaders() http.Header {
 	}
 
 	return r.Request.Header
+}
+
+// GetBodyBytes returns the pre-read body bytes, or nil when the body has to be read from the request.
+func (r *requestContentReader) GetBodyBytes() []byte {
+	return r.BodyBytes
+}
+
+// GetContentLength returns the request's declared body size, or -1 when it is unknown.
+func (r *requestContentReader) GetContentLength() int64 {
+	if r.Request == nil || r.Request.ContentLength <= 0 {
+		return -1
+	}
+
+	return r.Request.ContentLength
 }
 
 // SetBody updates the request body with a new io.ReadCloser. This clears any
@@ -415,6 +465,20 @@ func (r *responseContentReader) GetHeaders() http.Header {
 	return r.Response.Header
 }
 
+// GetBodyBytes returns the pre-read body bytes, or nil when the body has to be read from the response.
+func (r *responseContentReader) GetBodyBytes() []byte {
+	return r.BodyBytes
+}
+
+// GetContentLength returns the response's declared body size, or -1 when it is unknown.
+func (r *responseContentReader) GetContentLength() int64 {
+	if r.Response == nil || r.Response.ContentLength <= 0 {
+		return -1
+	}
+
+	return r.Response.ContentLength
+}
+
 // SetBody updates the response body with a new io.ReadCloser. This clears any
 // cached BodyBytes since the body is being replaced.
 func (r *responseContentReader) SetBody(body io.ReadCloser) {
@@ -433,6 +497,15 @@ type bodyContentReader interface {
 	GetBody() io.ReadCloser
 	GetHeaders() http.Header
 	SetBody(body io.ReadCloser)
+	GetBodyBytes() []byte
+	GetContentLength() int64
+}
+
+// readCloser reads from Reader and closes Closer. peekBody uses it to put back the bytes it
+// read in front of the rest of a body, while Close still closes the original body.
+type readCloser struct {
+	io.Reader
+	io.Closer
 }
 
 // isPrintableMimeType checks if a MIME type represents text-based or printable content.
@@ -448,42 +521,98 @@ func isPrintableMimeType(mimeType string) bool {
 		mimeType == "application/x-www-form-urlencoded"
 }
 
-// peekBody reads the entire body content without consuming it. It uses io.TeeReader
-// to read the body while simultaneously writing to a buffer, then restores the body
-// for further use. This allows body inspection without preventing subsequent reads.
-func peekBody(bcr bodyContentReader) ([]byte, error) {
-	if bcr == nil || bcr.GetBody() == nil {
-		return nil, nil
+// peekBody reads the body without consuming it: what it reads is put back in front of the rest
+// of the body, so the body still reads in full afterwards, and closing it still closes the
+// original body. Without a limit (limit <= 0) it reads the whole body and total is its size.
+// With a limit it reads at most limit bytes; when the body goes on past them, total is the
+// body's declared size (ContentLength), or -1 when that is unknown.
+func peekBody(bcr bodyContentReader, limit int64) (data []byte, total int64, err error) {
+	if bcr == nil {
+		return nil, 0, nil
+	}
+
+	if cached := bcr.GetBodyBytes(); cached != nil {
+		// As before, the request or response body is set to the pre-read bytes.
+		bcr.SetBody(io.NopCloser(bytes.NewReader(cached)))
+
+		total = int64(len(cached))
+		if limit > 0 && total > limit {
+			return cached[:limit], total, nil
+		}
+
+		return cached, total, nil
 	}
 
 	body := bcr.GetBody()
-
-	// Read the body without closing it
-	var buf bytes.Buffer
-
-	tee := io.TeeReader(body, &buf)
-
-	data, err := io.ReadAll(tee)
-	if err != nil {
-		return nil, fmt.Errorf("error reading response body: %w", err)
+	if body == nil {
+		return nil, 0, nil
 	}
 
-	// Restore the body for further use
-	bcr.SetBody(io.NopCloser(&buf))
+	reader := io.Reader(body)
+	if limit > 0 {
+		// One byte past the limit says whether the body goes on.
+		reader = io.LimitReader(body, limit+1)
+	}
 
-	return data, nil
+	data, err = io.ReadAll(reader)
+
+	if len(data) == 0 && err == nil {
+		// Nothing was read, so the original body (http.NoBody, for one) is still accurate.
+		bcr.SetBody(body)
+
+		return nil, 0, nil
+	}
+
+	// Put back what was read in front of whatever is left, even after an error.
+	bcr.SetBody(readCloser{Reader: io.MultiReader(bytes.NewReader(data), body), Closer: body})
+
+	if err != nil {
+		return nil, 0, fmt.Errorf("error reading body: %w", err)
+	}
+
+	if limit > 0 && int64(len(data)) > limit {
+		total = bcr.GetContentLength()
+		if total <= limit {
+			// The declared size is wrong, since more than limit bytes were read.
+			total = -1
+		}
+
+		return data[:limit], total, nil
+	}
+
+	return data, int64(len(data)), nil
+}
+
+// trimPartialRune drops the bytes of a UTF-8 character cut off at the end of data.
+func trimPartialRune(data []byte) []byte {
+	for i := len(data) - 1; i >= 0 && i >= len(data)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(data[i]) {
+			if !utf8.FullRune(data[i:]) {
+				return data[:i]
+			}
+
+			break
+		}
+	}
+
+	return data
+}
+
+// isUTF8Charset reports whether a Content-Type charset is UTF-8, or absent.
+func isUTF8Charset(charsetStr string) bool {
+	return charsetStr == "" || charsetStr == "utf-8" || charsetStr == "utf8"
 }
 
 // getBodyAsPrintable does what it can to convert the body of a request or response
 // into a printable format. It checks the MIME type, charset, and content to determine
 // if the content is printable or needs to be base64 encoded. It also handles UTF-8 decoding
 // and checks for printability using a heuristic based on the proportion of printable characters.
-func getBodyAsPrintable(bcr bodyContentReader) (*Payload, error) {
+func getBodyAsPrintable(bcr bodyContentReader, opts options) (*Payload, error) {
 	if bcr == nil {
 		return nil, nil //nolint:nilnil
 	}
 
-	rawData, mimeType, charsetStr, err := getDataAndMimeType(bcr)
+	rawData, total, mimeType, charsetStr, err := getDataAndMimeType(bcr, opts.readLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -492,6 +621,33 @@ func getBodyAsPrintable(bcr bodyContentReader) (*Payload, error) {
 		return nil, nil //nolint:nilnil
 	}
 
+	// Only the start of the body was read: record its full size beside what was read.
+	if total != int64(len(rawData)) {
+		if isUTF8Charset(charsetStr) {
+			rawData = trimPartialRune(rawData)
+		}
+
+		payload, err := printableFromData(rawData, mimeType, charsetStr)
+		if err != nil || payload == nil {
+			return payload, err
+		}
+
+		payload.TruncatedLength = payload.Length
+		if payload.Base64 {
+			// The size of the data the base64 content holds, not of the base64 text.
+			payload.TruncatedLength = int64(len(rawData))
+		}
+
+		payload.Length = total
+
+		return payload, nil
+	}
+
+	return printableFromData(rawData, mimeType, charsetStr)
+}
+
+// printableFromData converts body data into a Payload whose Length is the data's size.
+func printableFromData(rawData []byte, mimeType, charsetStr string) (*Payload, error) {
 	if mimeType != "" && !isPrintableMimeType(mimeType) {
 		return &Payload{
 			Base64:  true,
@@ -557,19 +713,22 @@ func getBodyAsPrintable(bcr bodyContentReader) (*Payload, error) {
 
 // getDataAndMimeType extracts the body data, MIME type, and charset from a request or response.
 // It parses the Content-Type header to extract MIME type and charset parameters, and reads
-// the body content using peekBody to avoid consuming the body stream.
-func getDataAndMimeType(bcr bodyContentReader) (data []byte, mimeType string, charset string, err error) {
+// the body content using peekBody to avoid consuming the body stream. With a limit above 0 it
+// reads at most limit bytes; total is the body's full size, as peekBody reports it.
+func getDataAndMimeType(
+	bcr bodyContentReader, limit int64,
+) (data []byte, total int64, mimeType string, charset string, err error) {
 	if bcr == nil {
-		return nil, "", "", nil
+		return nil, 0, "", "", nil
 	}
 
-	rawData, err := peekBody(bcr)
+	rawData, total, err := peekBody(bcr, limit)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("error peeking body: %w", err)
+		return nil, 0, "", "", fmt.Errorf("error peeking body: %w", err)
 	}
 
 	if rawData == nil {
-		return nil, "", "", nil
+		return nil, 0, "", "", nil
 	}
 
 	// Check MIME type
@@ -590,7 +749,7 @@ func getDataAndMimeType(bcr bodyContentReader) (data []byte, mimeType string, ch
 		charsetStr = strings.ToLower(cs)
 	}
 
-	return rawData, mimeType, charsetStr, nil
+	return rawData, total, mimeType, charsetStr, nil
 }
 
 // sniffContentType attempts to detect the MIME type of the given data by inspecting its content.

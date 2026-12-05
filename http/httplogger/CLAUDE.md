@@ -38,6 +38,8 @@ httplogger.LogRequest(req, nil, correlationID, params)
 ## Gotchas
 
 - Bodies truncated at 256 KiB by default
+- Reads no more of a body than it logs (`BodyTruncationLength`, default 256 KiB), so large bodies are never held
+  whole; redaction and `TransformBody` see only that start, and a cut JSON body won't parse for field redaction
 - Uses `printable` package for body formatting
 - Integrates with slog for structured logging
 

@@ -2533,6 +2533,11 @@ type Installation struct {
 	// ProjectId The Ampersand project ID.
 	ProjectId string `json:"projectId"`
 
+	// ResolvedConfig The installation's config with the integration's latest revision merged in: the
+	// values reads, subscriptions and proxy calls use. Values set in `config` win over the
+	// revision. Only returned by getInstallation when `includeResolvedConfig=true`.
+	ResolvedConfig *Config `json:"resolvedConfig,omitempty"`
+
 	// UpdateTime The time the installation was last updated with a new config.
 	UpdateTime *time.Time `json:"updateTime,omitempty"`
 }
@@ -4402,6 +4407,12 @@ type CreateInstallationParams struct {
 type DeleteInstallationParams struct {
 	// Force When `true`, deletes the installation even if cleanup in the provider fails (for example, because the connection's credentials are no longer valid) or a subscription change is still pending. A forced delete might not clean up the artifacts Ampersand created in the provider. Defaults to `false`.
 	Force *bool `form:"force,omitempty" json:"force,omitempty"`
+}
+
+// GetInstallationParams defines parameters for GetInstallation.
+type GetInstallationParams struct {
+	// IncludeResolvedConfig When `true`, the response includes `resolvedConfig`, the installation's config with the integration's latest revision merged in. Defaults to `false`.
+	IncludeResolvedConfig *bool `form:"includeResolvedConfig,omitempty" json:"includeResolvedConfig,omitempty"`
 }
 
 // UpdateInstallationJSONBody defines parameters for UpdateInstallation.

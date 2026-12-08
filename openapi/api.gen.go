@@ -761,6 +761,24 @@ func (e PatchJWTKeyRequestUpdateMask) Valid() bool {
 	}
 }
 
+// Defines values for ProjectEnvironment.
+const (
+	Development ProjectEnvironment = "development"
+	Production  ProjectEnvironment = "production"
+)
+
+// Valid indicates whether the value is a known member of the ProjectEnvironment enum.
+func (e ProjectEnvironment) Valid() bool {
+	switch e {
+	case Development:
+		return true
+	case Production:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProviderMetadataInfoSource.
 const (
 	Input    ProviderMetadataInfoSource = "input"
@@ -3216,6 +3234,10 @@ type Project struct {
 		} `json:"logRetentionDays,omitempty"`
 	} `json:"entitlements,omitempty"`
 
+	// Environment What the project is for. `production` is a project that serves your customers. `development` is a project
+	// for demos, sandboxes or testing. It is set when the project is created.
+	Environment *ProjectEnvironment `json:"environment,omitempty"`
+
 	// Id The unique identifier for the project.
 	Id string `json:"id"`
 
@@ -3228,6 +3250,10 @@ type Project struct {
 	// UpdateTime The time the project was updated.
 	UpdateTime *time.Time `json:"updateTime,omitempty"`
 }
+
+// ProjectEnvironment What the project is for. `production` is a project that serves your customers. `development` is a project
+// for demos, sandboxes or testing. It is set when the project is created.
+type ProjectEnvironment string
 
 // ProviderApp defines model for ProviderApp.
 type ProviderApp struct {
@@ -3937,6 +3963,10 @@ type AddUserToOrgJSONBody struct {
 type CreateProjectJSONBody struct {
 	// AppName The display name of your application, shown to end users during the connection flow.
 	AppName string `json:"appName"`
+
+	// Environment What the project is for. `production` is a project that serves your customers. `development` is a project
+	// for demos, sandboxes or testing. It is set when the project is created.
+	Environment *ProjectEnvironment `json:"environment,omitempty"`
 
 	// Name The unique name for the project. Must contain only letters, numbers, and hyphens. Values are normalized to lowercase on save.
 	Name string `json:"name"`

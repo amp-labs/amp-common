@@ -18,8 +18,8 @@ import (
 var ErrInvalidTokens = errors.New("tokens must be at least 1")
 
 const (
-	// adjustDivisor sets the size of each cut to the allowance: a tenth of it, and at least 1.
-	adjustDivisor = 10
+	// adjustDivisor sets the size of each cut to the allowance: a fifth of it, and at least 1.
+	adjustDivisor = 5
 
 	// raiseMultiplier multiplies the allowance after each full window without a 429.
 	raiseMultiplier = 2
@@ -31,7 +31,7 @@ const (
 // Limiter allows at most limit tokens in any period of one window, counted over a sliding window,
 // so that a service that counts calls over a rolling window does not see two bursts around a reset.
 //
-// The allowance starts at limit. Each Throttled outcome lowers it by a tenth (at least 1, never
+// The allowance starts at limit. Each Throttled outcome lowers it by a fifth (at least 1, never
 // below 1), and each full window without one doubles it, back up to limit.
 // A Throttled outcome with a Delay, such as a Retry-After, holds every reservation until it passes.
 //
@@ -143,7 +143,7 @@ func (l *Limiter) done(start time.Time, tokens int, status ratelimit.Status, par
 	}
 }
 
-// lower takes a tenth (at least 1) off the allowance, and keeps it at 1 or more.
+// lower takes a fifth (at least 1) off the allowance, and keeps it at 1 or more.
 func (l *Limiter) lower(now time.Time) {
 	l.limit = max(l.limit-adjustment(l.limit), 1)
 	l.lastAdjusted = now

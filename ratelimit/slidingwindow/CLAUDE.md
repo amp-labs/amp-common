@@ -20,7 +20,7 @@ res.Done(ratelimit.Throttled, ratelimit.ThrottleParams{Delay: &retryAfter})
 ## Behaviour
 
 - The allowance starts at `limit`
-- Each `Throttled` outcome lowers it by a tenth, at least 1, never below 1
+- Each `Throttled` outcome lowers it by a fifth, at least 1, never below 1
 - Each full window without a `Throttled` outcome doubles it, up to `limit`.
   Idle windows count, so the next `Reserve` after a quiet period doubles it once
   per window that passed

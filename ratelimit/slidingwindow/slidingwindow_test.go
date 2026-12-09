@@ -94,13 +94,13 @@ func TestLimiter(t *testing.T) {
 			want:  result{Delays: []time.Duration{0, 9 * time.Second}, Limit: 5},
 		},
 		{
-			name:  "each 429 lowers the allowance by a tenth",
+			name:  "each 429 lowers the allowance by a fifth",
 			limit: 100,
 			steps: []step{
 				reserve(0, 1), reserve(0, 1),
 				finish(0, 0, ratelimit.Throttled), finish(0, 1, ratelimit.Throttled),
 			},
-			want: result{Delays: []time.Duration{0, 0}, Limit: 81},
+			want: result{Delays: []time.Duration{0, 0}, Limit: 64},
 		},
 		{
 			name:  "a 429 lowers a small allowance by 1, and never below 1",
@@ -115,9 +115,9 @@ func TestLimiter(t *testing.T) {
 			name:  "a full window without a 429 doubles the allowance, up to the limit",
 			limit: 10,
 			steps: slices.Concat(
-				throttleAll(6), // 4
+				throttleAll(6), // 3
 				[]step{
-					reserve(10*time.Second, 1), finish(10*time.Second, 6, ratelimit.OK), // 8
+					reserve(10*time.Second, 1), finish(10*time.Second, 6, ratelimit.OK), // 6
 					reserve(20*time.Second, 1), finish(20*time.Second, 7, ratelimit.OK), // 10
 				},
 			),
@@ -127,10 +127,10 @@ func TestLimiter(t *testing.T) {
 			name:  "idle windows each double the allowance",
 			limit: 10,
 			steps: slices.Concat(
-				throttleAll(8),                     // 2
+				throttleAll(7),                     // 2
 				[]step{reserve(25*time.Second, 1)}, // 4, then 8
 			),
-			want: result{Delays: []time.Duration{0, 0, 0, 0, 0, 0, 0, 0, 0}, Limit: 8},
+			want: result{Delays: []time.Duration{0, 0, 0, 0, 0, 0, 0, 0}, Limit: 8},
 		},
 		{
 			name:  "a Retry-After holds every reservation until it passes",
@@ -140,7 +140,7 @@ func TestLimiter(t *testing.T) {
 				{at: 0, reservation: 0, status: ratelimit.Throttled, retryAfter: 30 * time.Second},
 				reserve(time.Second, 1),
 			},
-			want: result{Delays: []time.Duration{0, 29 * time.Second}, Limit: 9},
+			want: result{Delays: []time.Duration{0, 29 * time.Second}, Limit: 8},
 		},
 		{
 			name:  "a canceled reservation returns its tokens",

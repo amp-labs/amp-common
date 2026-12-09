@@ -21,9 +21,9 @@ res.Done(ratelimit.Throttled, ratelimit.ThrottleParams{Delay: &retryAfter})
 
 - The allowance starts at `limit`
 - Each `Throttled` outcome lowers it by a tenth, at least 1, never below 1
-- Each full window without a `Throttled` outcome raises it by a tenth, at least
-  1, up to `limit`. Idle windows count, so the next `Reserve` after a quiet
-  period applies one step per window that passed
+- Each full window without a `Throttled` outcome doubles it, up to `limit`.
+  Idle windows count, so the next `Reserve` after a quiet period doubles it once
+  per window that passed
 - A `Throttled` outcome with `ThrottleParams.Delay` (a Retry-After) holds every
   reservation until that time
 - `Canceled` returns the reservation's tokens; `Failed` and `None` change nothing

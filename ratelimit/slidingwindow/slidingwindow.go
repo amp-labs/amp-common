@@ -18,8 +18,11 @@ import (
 var ErrInvalidTokens = errors.New("tokens must be at least 1")
 
 const (
-	// adjustDivisor sets the size of each change to the allowance: a tenth of it, and at least 1.
+	// adjustDivisor sets the size of each cut to the allowance: a tenth of it, and at least 1.
 	adjustDivisor = 10
+
+	// raiseMultiplier multiplies the allowance after each full window without a 429.
+	raiseMultiplier = 2
 
 	reasonWindow     = "sliding window limit"
 	reasonRetryAfter = "service asked to wait"
@@ -29,7 +32,7 @@ const (
 // so that a service that counts calls over a rolling window does not see two bursts around a reset.
 //
 // The allowance starts at limit. Each Throttled outcome lowers it by a tenth (at least 1, never
-// below 1), and each full window without one raises it by a tenth (at least 1), back up to limit.
+// below 1), and each full window without one doubles it, back up to limit.
 // A Throttled outcome with a Delay, such as a Retry-After, holds every reservation until it passes.
 //
 // A reservation takes its tokens at the time its delay ends, so the caller makes the call after
@@ -45,7 +48,7 @@ type Limiter struct {
 	// limit is the current allowance per window.
 	limit int
 
-	// lastAdjusted is when the allowance last went down, or when it last went up a step.
+	// lastAdjusted is when the allowance last went down, or when it last doubled.
 	lastAdjusted time.Time
 
 	// pausedUntil is the end of the longest wait a throttled call asked for.
@@ -146,20 +149,20 @@ func (l *Limiter) lower(now time.Time) {
 	l.lastAdjusted = now
 }
 
-// raise adds a tenth (at least 1) to the allowance for each full window since it last changed,
-// up to the limit given to New.
+// raise doubles the allowance for each full window since it last changed, up to the limit given
+// to New, so it recovers from a run of 429s in a few windows.
 func (l *Limiter) raise(now time.Time) {
 	if l.window <= 0 {
 		return
 	}
 
 	for l.limit < l.maxLimit && now.Sub(l.lastAdjusted) >= l.window {
-		l.limit = min(l.limit+adjustment(l.limit), l.maxLimit)
+		l.limit = min(l.limit*raiseMultiplier, l.maxLimit)
 		l.lastAdjusted = l.lastAdjusted.Add(l.window)
 	}
 }
 
-// adjustment is the size of one change to an allowance.
+// adjustment is the size of one cut to an allowance.
 func adjustment(limit int) int {
 	return max(limit/adjustDivisor, 1)
 }

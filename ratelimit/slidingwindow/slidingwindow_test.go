@@ -1,6 +1,7 @@
 package slidingwindow
 
 import (
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -32,6 +33,23 @@ func reserve(at time.Duration, tokens int) step {
 
 func finish(at time.Duration, reservation int, status ratelimit.Status) step {
 	return step{at: at, reservation: reservation, status: status}
+}
+
+// throttleAll reserves n tokens one at a time at the start of a case, then reports each as throttled.
+func throttleAll(n int) []step {
+	steps := make([]step, 0, 2*n)
+
+	// Reserve every token before any 429 comes back, so each reservation sees the full allowance.
+	for range n {
+		steps = append(steps, reserve(0, 1))
+	}
+
+	// Report each reservation as throttled.
+	for i := range n {
+		steps = append(steps, finish(0, i, ratelimit.Throttled))
+	}
+
+	return steps
 }
 
 func TestLimiter(t *testing.T) {
@@ -94,25 +112,25 @@ func TestLimiter(t *testing.T) {
 			want: result{Delays: []time.Duration{0, 0}, Limit: 1},
 		},
 		{
-			name:  "a full window without a 429 raises the allowance by a tenth, up to the limit",
-			limit: 100,
-			steps: []step{
-				reserve(0, 1), finish(0, 0, ratelimit.Throttled), // 90
-				reserve(5*time.Second, 1), finish(5*time.Second, 1, ratelimit.OK), // still 90
-				reserve(10*time.Second, 1), finish(10*time.Second, 2, ratelimit.OK), // 99
-				reserve(20*time.Second, 1), finish(20*time.Second, 3, ratelimit.OK), // 100
-			},
-			want: result{Delays: []time.Duration{0, 0, 0, 0}, Limit: 100},
+			name:  "a full window without a 429 doubles the allowance, up to the limit",
+			limit: 10,
+			steps: slices.Concat(
+				throttleAll(6), // 4
+				[]step{
+					reserve(10*time.Second, 1), finish(10*time.Second, 6, ratelimit.OK), // 8
+					reserve(20*time.Second, 1), finish(20*time.Second, 7, ratelimit.OK), // 10
+				},
+			),
+			want: result{Delays: []time.Duration{0, 0, 0, 0, 0, 0, 0, 0}, Limit: 10},
 		},
 		{
-			name:  "idle windows each raise the allowance a step",
-			limit: 100,
-			steps: []step{
-				reserve(0, 1), reserve(0, 1),
-				finish(0, 0, ratelimit.Throttled), finish(0, 1, ratelimit.Throttled), // 81
-				reserve(25*time.Second, 1), // 89, then 97
-			},
-			want: result{Delays: []time.Duration{0, 0, 0}, Limit: 97},
+			name:  "idle windows each double the allowance",
+			limit: 10,
+			steps: slices.Concat(
+				throttleAll(8),                     // 2
+				[]step{reserve(25*time.Second, 1)}, // 4, then 8
+			),
+			want: result{Delays: []time.Duration{0, 0, 0, 0, 0, 0, 0, 0, 0}, Limit: 8},
 		},
 		{
 			name:  "a Retry-After holds every reservation until it passes",

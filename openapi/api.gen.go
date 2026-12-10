@@ -1356,7 +1356,7 @@ type BaseSubscribeConfigObject struct {
 	// Destination The name of the destination that the result should be sent to.
 	Destination string `json:"destination"`
 
-	// InheritFieldsAndMappings Whether to inherit fields and mappings from the read config. When omitted, the integration's `inheritFieldsAndMapping` from amp.yaml is used. If true, fields and mappings come from the matching read config object. If false, nothing is inherited from the read config.
+	// InheritFieldsAndMappings Whether to inherit fields and mappings from the read config. When omitted, defers to what's specified in amp.yaml. If it is also not specified in amp.yaml, then it defaults to true.
 	InheritFieldsAndMappings *bool `json:"inheritFieldsAndMappings,omitempty"`
 
 	// ObjectName The name of the object to subscribe to.
@@ -2682,7 +2682,7 @@ type IntegrationSubscribeObject struct {
 	DeleteEvent            *DeleteEvent            `json:"deleteEvent,omitempty"`
 	Destination            string                  `json:"destination"`
 
-	// InheritFieldsAndMapping If true, the integration will inherit the fields and mapping from the read object.
+	// InheritFieldsAndMapping If true, the integration will inherit the fields and mapping from the read object. Defaults to true.
 	InheritFieldsAndMapping bool         `json:"inheritFieldsAndMapping,omitempty"`
 	ObjectName              string       `json:"objectName"`
 	OtherEvents             *OtherEvents `json:"otherEvents,omitempty"`
@@ -3550,7 +3550,7 @@ type SubscribeConfigObject struct {
 	// Destination The name of the destination that the result should be sent to.
 	Destination string `json:"destination"`
 
-	// InheritFieldsAndMappings Whether to inherit fields and mappings from the read config. When omitted, the integration's `inheritFieldsAndMapping` from amp.yaml is used. If true, fields and mappings come from the matching read config object. If false, nothing is inherited from the read config.
+	// InheritFieldsAndMappings Whether to inherit fields and mappings from the read config. When omitted, defers to what's specified in amp.yaml. If it is also not specified in amp.yaml, then it defaults to true.
 	InheritFieldsAndMappings *bool `json:"inheritFieldsAndMappings,omitempty"`
 
 	// ObjectName The name of the object to subscribe to.

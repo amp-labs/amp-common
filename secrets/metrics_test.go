@@ -42,6 +42,10 @@ func TestFollowedInfoMovesToTheNewFingerprint(t *testing.T) {
 
 	const name = "SECRETS_METRICS_TEST_TOKEN"
 
+	forget := func() { followedInfo.DeletePartialMatch(prometheus.Labels{"name": name}) }
+	forget()
+	t.Cleanup(forget)
+
 	store := newStore(true)
 	store.Follow(name, "startup")
 

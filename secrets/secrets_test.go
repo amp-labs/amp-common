@@ -8,11 +8,11 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/amp-labs/amp-common/future"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -271,9 +271,9 @@ func TestWatch(t *testing.T) {
 	src := &fakeSource{versions: make(chan map[string]string), failures: make(chan error)}
 
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-
-	go func() { done <- store.Watch(ctx, src) }()
+	watching := future.GoContext(ctx, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, store.Watch(ctx, src)
+	})
 
 	src.versions <- map[string]string{"TOKEN": "v1"}
 
@@ -284,7 +284,9 @@ func TestWatch(t *testing.T) {
 	assert.Equal(t, "fake", store.Status().Source)
 
 	cancel()
-	require.NoError(t, <-done)
+
+	_, err := watching.Await()
+	require.NoError(t, err)
 }
 
 // TestReadersNeverMixVersions applies versions while readers read a user and password pair from one snapshot: every
@@ -297,14 +299,17 @@ func TestReadersNeverMixVersions(t *testing.T) {
 	password := store.Follow("DB_PASSWORD", "password-0")
 
 	var (
-		stop    atomic.Bool
-		readers sync.WaitGroup
-		mixed   atomic.Int64
-		checks  atomic.Int64
+		stop   atomic.Bool
+		mixed  atomic.Int64
+		checks atomic.Int64
 	)
 
-	for range 8 {
-		readers.Go(func() {
+	const readerCount = 8
+
+	readers := make([]*future.Future[struct{}], 0, readerCount)
+
+	for range readerCount {
+		readers = append(readers, future.Go(func() (struct{}, error) {
 			for !stop.Load() {
 				snap := password.Current()
 				u, p := user.ValueIn(snap), password.ValueIn(snap)
@@ -315,7 +320,9 @@ func TestReadersNeverMixVersions(t *testing.T) {
 
 				checks.Add(1)
 			}
-		})
+
+			return struct{}{}, nil
+		}))
 	}
 
 	for i := 1; i <= 2000; i++ {
@@ -324,7 +331,11 @@ func TestReadersNeverMixVersions(t *testing.T) {
 	}
 
 	stop.Store(true)
-	readers.Wait()
+
+	for _, reader := range readers {
+		_, err := reader.Await()
+		require.NoError(t, err)
+	}
 
 	assert.Zero(t, mixed.Load())
 	assert.Positive(t, checks.Load())

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/amp-labs/amp-common/envutil"
+	"github.com/amp-labs/amp-common/future"
 	"github.com/amp-labs/amp-common/logger"
 )
 
@@ -86,24 +87,21 @@ func BenchmarkValueParallelWhileApplying(b *testing.B) {
 	}
 
 	stop := make(chan struct{})
-	done := make(chan struct{})
 
-	go func() {
-		defer close(done)
-
+	applier := future.Go(func() (struct{}, error) {
 		ticker := time.NewTicker(time.Millisecond)
 		defer ticker.Stop()
 
 		for n := 2; ; n++ {
 			select {
 			case <-stop:
-				return
+				return struct{}{}, nil
 			case <-ticker.C:
 				values["KEY_07"] = strconv.Itoa(n)
 				store.Apply(ctx, strconv.Itoa(n), values)
 			}
 		}
-	}()
+	})
 
 	b.ReportAllocs()
 	b.RunParallel(func(pb *testing.PB) {
@@ -116,7 +114,8 @@ func BenchmarkValueParallelWhileApplying(b *testing.B) {
 	})
 
 	close(stop)
-	<-done
+
+	_, _ = applier.Await()
 }
 
 // BenchmarkPairFromOneSnapshot is a database connection's read: a user and its password from one version.

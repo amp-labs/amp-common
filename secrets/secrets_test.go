@@ -126,6 +126,17 @@ func TestFixed(t *testing.T) {
 	assert.Nil(t, key.Current())
 }
 
+func TestNilSecretReadsEmpty(t *testing.T) {
+	t.Parallel()
+
+	var missing *Secret
+
+	assert.Empty(t, missing.Value())
+	assert.Empty(t, missing.Key())
+	assert.Empty(t, missing.ValueIn(nil))
+	assert.Nil(t, missing.Current())
+}
+
 func TestFollowTwiceKeepsFirstInitialForStatus(t *testing.T) {
 	t.Parallel()
 

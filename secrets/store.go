@@ -62,6 +62,10 @@ type followed struct {
 	initial string
 	// changedAt is when the value in use last changed; zero while it is still initial.
 	changedAt time.Time
+
+	// exported and exportedFingerprint say which followedInfo series the Default store reports for the key.
+	exported            bool
+	exportedFingerprint string
 }
 
 var defaultStore = newStore(true) //nolint:gochecknoglobals

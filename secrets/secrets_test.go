@@ -286,10 +286,10 @@ func TestReadersNeverMixVersions(t *testing.T) {
 	password := store.Follow("DB_PASSWORD", "password-0")
 
 	var (
-		stop   atomic.Bool
+		stop    atomic.Bool
 		readers sync.WaitGroup
-		mixed  atomic.Int64
-		checks atomic.Int64
+		mixed   atomic.Int64
+		checks  atomic.Int64
 	)
 
 	for range 8 {

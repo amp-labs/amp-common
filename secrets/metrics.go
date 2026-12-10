@@ -56,12 +56,23 @@ func recordFailure() {
 	sourceFailuresTotal.Inc()
 }
 
-// recordFollowedLocked replaces followedInfo with the values in use now. s.mu must be held.
+// recordFollowedLocked brings followedInfo up to date with the values in use. It sets a changed credential's new
+// series before deleting its old one, so a scrape never misses a credential. s.mu must be held.
 func (s *Store) recordFollowedLocked() {
-	followedInfo.Reset()
-
 	for key, f := range s.followed {
 		value, _ := s.valueLocked(key, f)
-		followedInfo.WithLabelValues(key, Fingerprint(key, value)).Set(1)
+		fingerprint := Fingerprint(key, value)
+
+		if f.exported && f.exportedFingerprint == fingerprint {
+			continue
+		}
+
+		followedInfo.WithLabelValues(key, fingerprint).Set(1)
+
+		if f.exported {
+			followedInfo.DeleteLabelValues(key, f.exportedFingerprint)
+		}
+
+		f.exported, f.exportedFingerprint = true, fingerprint
 	}
 }

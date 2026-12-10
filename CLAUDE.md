@@ -82,6 +82,13 @@ go test -v -run TestName ./package-name
 - Options pattern: `Default()`, `Required()`, `Validate()`, etc.
 - Example: `envutil.Int("PORT", envutil.Default(8080)).Value()`
 
+**`secrets`** - Credentials that can be rotated without a restart
+
+- A `Source` delivers each new version to a `Store`; code calls `Follow(name, startupValue)` once and
+  `Secret.Value()` at each use (~5 ns, lock-free)
+- `ValueIn(snapshot)` reads values that must match (a user and its password) from one version
+- `Handler()` serves `Status` (version applied, fingerprints of followed values, never a value)
+
 **`startup`** - Application initialization and environment configuration
 
 - Load environment variables from files specified in ENV_FILE

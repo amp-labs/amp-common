@@ -1098,11 +1098,17 @@ type ApiKey struct {
 	// Active Whether the API key is active.
 	Active *bool `json:"active,omitempty"`
 
-	// Key The API key.
-	Key string `json:"key"`
+	// Id The API key's ID. Use it to get, update or delete the key without sending the key itself.
+	Id *string `json:"id,omitempty"`
+
+	// Key The API key. It is always returned when the key is created, but other responses may leave it out, so store it when you create it.
+	Key *string `json:"key,omitempty"`
 
 	// Label A short name for the API key.
 	Label string `json:"label"`
+
+	// MaskedKey The first four characters of the API key, followed by a `*` for each of its other characters. It is safe to display.
+	MaskedKey *string `json:"maskedKey,omitempty"`
 
 	// ProjectId The project ID.
 	ProjectId string `json:"projectId"`

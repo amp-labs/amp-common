@@ -64,6 +64,50 @@ func TestGetAmpTrace(t *testing.T) {
 	wg.Wait()
 }
 
+// TestSetAmpTrace checks that a trace stored through a setter is found by GetAmpTrace on a context holding
+// the same key and value, and that a trace without an Id is not stored.
+func TestSetAmpTrace(t *testing.T) {
+	t.Parallel()
+
+	type output struct {
+		Trace AmpTrace
+		Found bool
+	}
+
+	cases := []struct {
+		name  string
+		input AmpTrace
+		want  output
+	}{
+		{
+			name:  "trace with an Id",
+			input: AmpTrace{Id: "id-1", Origin: "temporal"},
+			want:  output{Trace: AmpTrace{Id: "id-1", Origin: "temporal"}, Found: true},
+		},
+		{
+			name:  "trace without an Id",
+			input: AmpTrace{Origin: "temporal"},
+			want:  output{},
+		},
+	}
+
+	var waitGroup sync.WaitGroup
+	for _, testCase := range cases {
+		waitGroup.Go(func() {
+			ctx := t.Context()
+
+			SetAmpTrace(testCase.input, func(key, value any) {
+				ctx = context.WithValue(ctx, key, value) //nolint:fatcontext
+			})
+
+			ampTrace, found := GetAmpTrace(ctx)
+			assert.Equal(t, testCase.want, output{Trace: ampTrace, Found: found}, testCase.name)
+		})
+	}
+
+	waitGroup.Wait()
+}
+
 // TestAmpTraceLogFields checks that a line logged with a trace in the context carries the
 // trace fields that are set, and a line without one carries none of them.
 func TestAmpTraceLogFields(t *testing.T) { //nolint:paralleltest // ConfigureLoggingWithOptions sets the default

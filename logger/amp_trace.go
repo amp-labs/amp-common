@@ -51,6 +51,16 @@ func WithAmpTrace(ctx context.Context, ampTrace AmpTrace) context.Context {
 	return context.WithValue(ctx, contextKey("amp_trace"), ampTrace)
 }
 
+// SetAmpTrace stores the trace through a setter, for contexts that are not a context.Context, such as a
+// Temporal workflow context: set(key, value) must store value under key. A trace with an empty Id is not stored.
+func SetAmpTrace(ampTrace AmpTrace, set func(any, any)) {
+	if set == nil || ampTrace.Id == "" {
+		return
+	}
+
+	set(contextKey("amp_trace"), ampTrace)
+}
+
 // GetAmpTrace returns the trace in the context, and false when there is none.
 func GetAmpTrace(ctx context.Context) (AmpTrace, bool) { //nolint:contextcheck
 	if ctx == nil {

@@ -290,4 +290,23 @@ func TestTickerWithContext(t *testing.T) {
 		nextIteration:
 		}
 	})
+
+	t.Run("does not deliver a pending tick after cancellation", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		ticker := TickerWithContext(ctx, 10*time.Millisecond)
+
+		// Let a tick become pending without anyone receiving it, then cancel.
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+		time.Sleep(50 * time.Millisecond)
+
+		select {
+		case _, ok := <-ticker:
+			assert.False(t, ok, "channel should be closed, not deliver a tick after cancellation")
+		case <-time.After(100 * time.Millisecond):
+			t.Fatal("channel did not close within timeout")
+		}
+	})
 }

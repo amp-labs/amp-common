@@ -69,9 +69,14 @@ func TickerWithContext(ctx context.Context, duration time.Duration) <-chan time.
 				return
 
 			// Ticker fired: forward the tick value to consumers
-			// This will block if no receiver is ready, which provides natural backpressure
+			// This blocks until a receiver is ready (natural backpressure), but gives up
+			// if the context is canceled so the goroutine can't leak on an abandoned channel.
 			case val := <-ticker.C:
-				out <- val
+				select {
+				case out <- val:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
 	}()

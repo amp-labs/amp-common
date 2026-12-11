@@ -1077,6 +1077,7 @@ var nullLogger = slog.New(&nullHandler{})
 //   - pod: The hostname/pod name (useful in Kubernetes deployments)
 //   - region: The deployment region from LOG_REGION (omitted when unset)
 //   - request-id: The Kong request ID if present (for request tracing)
+//   - amp_trace_id, amp_trace_origin, amp_parent_trace_id: The AmpTrace in the context, if any
 //   - trace_id, span_id, trace_sampled: The span in the context, if any, and whether its
 //     trace was sampled (exported)
 //
@@ -1153,6 +1154,12 @@ func getBaseLogger(ctx context.Context) *slog.Logger {
 	requestId, found := GetRequestId(ctx)
 	if found {
 		logger = logger.With("request-id", requestId)
+	}
+
+	// Add the Ampersand trace, which follows one lifecycle across services and retries.
+	ampTrace, found := GetAmpTrace(ctx)
+	if found {
+		logger = logger.With(ampTraceAttrs(ampTrace)...)
 	}
 
 	// Check for key-values to add to the logger.

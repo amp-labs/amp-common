@@ -3965,6 +3965,12 @@ type AddUserToOrgJSONBody struct {
 	BuilderId string `json:"builderId"`
 }
 
+// RemoveUserFromOrgJSONBody defines parameters for RemoveUserFromOrg.
+type RemoveUserFromOrgJSONBody struct {
+	// BuilderId The ID of the builder to remove from the organization.
+	BuilderId openapi_types.UUID `json:"builderId"`
+}
+
 // CreateProjectJSONBody defines parameters for CreateProject.
 type CreateProjectJSONBody struct {
 	// AppName The display name of your application, shown to end users during the connection flow.
@@ -4727,6 +4733,9 @@ type CreateOrgInviteJSONRequestBody CreateOrgInviteJSONBody
 
 // AddUserToOrgJSONRequestBody defines body for AddUserToOrg for application/json ContentType.
 type AddUserToOrgJSONRequestBody AddUserToOrgJSONBody
+
+// RemoveUserFromOrgJSONRequestBody defines body for RemoveUserFromOrg for application/json ContentType.
+type RemoveUserFromOrgJSONRequestBody RemoveUserFromOrgJSONBody
 
 // CreateProjectJSONRequestBody defines body for CreateProject for application/json ContentType.
 type CreateProjectJSONRequestBody CreateProjectJSONBody

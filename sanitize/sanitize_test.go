@@ -177,6 +177,13 @@ func TestFileNameEdgeCases(t *testing.T) {
 		assert.Empty(t, result)
 	})
 
+	t.Run("only combining marks", func(t *testing.T) {
+		t.Parallel()
+
+		result := FileName("\u0301\u0308")
+		assert.Empty(t, result)
+	})
+
 	t.Run("single character", func(t *testing.T) {
 		t.Parallel()
 

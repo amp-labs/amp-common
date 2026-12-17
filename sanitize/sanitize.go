@@ -91,6 +91,11 @@ func FileName(name string) string {
 		name = strings.ReplaceAll(name, "__", "_")
 	}
 
+	// Removing combining marks can leave nothing, e.g. for "\u0301".
+	if name == "" {
+		return ""
+	}
+
 	// trim leading and trailing -
 	if name[0] == '-' {
 		name = name[1:]

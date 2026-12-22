@@ -14,8 +14,14 @@ import (
 	"github.com/amp-labs/amp-common/ratelimit"
 )
 
-// ErrInvalidTokens is returned by Reserve when it is asked for fewer than one token.
-var ErrInvalidTokens = errors.New("tokens must be at least 1")
+var (
+	// ErrInvalidTokens is returned by Reserve when it is asked for fewer than one token.
+	ErrInvalidTokens = errors.New("tokens must be at least 1")
+
+	// ErrTooManyTokens is returned by Reserve when it is asked for more tokens than the limit given to
+	// New, which no window could ever hold.
+	ErrTooManyTokens = errors.New("tokens must be at most the limit")
+)
 
 const (
 	// adjustDivisor sets the size of each cut to the allowance: a fifth of it, and at least 1.
@@ -37,9 +43,11 @@ const (
 //
 // A reservation takes its tokens at the time its delay ends, so the caller makes the call after
 // waiting without asking again. A Throttled outcome moves the reservations still waiting to the
-// earliest times the lowered allowance and any requested wait permit, so a caller that has waited
-// must read Delay again before making the call. Calls made through other Limiters, or other
-// processes, are not counted. A window of zero or less allows every call at once.
+// earliest times the lowered allowance and any requested wait permit, and a reservation that has not
+// reported an outcome is moved past a requested wait when it reads Delay, so a caller that has waited
+// must read Delay again before making the call. A reservation for more tokens than the lowered
+// allowance waits for an empty window. Calls made through other Limiters, or other processes, are
+// not counted. A window of zero or less allows every call at once.
 type Limiter struct {
 	mut sync.Mutex
 
@@ -94,10 +102,15 @@ func newLimiter(limit int, window time.Duration, now func() time.Time) *Limiter 
 }
 
 // Reserve takes tokens at the earliest time the allowance and any requested wait permit, and
-// returns a reservation whose Delay is the time until then. It never denies a call.
+// returns a reservation whose Delay is the time until then. It never denies a call, but returns an
+// error for fewer than 1 token or more than the limit given to New.
 func (l *Limiter) Reserve(_ context.Context, tokens int) (ratelimit.Reservation, error) { //nolint:ireturn
 	if tokens < 1 {
 		return nil, fmt.Errorf("%w: got %d", ErrInvalidTokens, tokens)
+	}
+
+	if tokens > l.maxLimit {
+		return nil, fmt.Errorf("%w: got %d, limit %d", ErrTooManyTokens, tokens, l.maxLimit)
 	}
 
 	l.mut.Lock()
@@ -134,16 +147,39 @@ func (l *Limiter) Reserve(_ context.Context, tokens int) (ratelimit.Reservation,
 }
 
 // delay returns the time left until the booking starts, which a Throttled outcome can extend.
+//
+// A booking whose start has passed may still not have been sent, for example while another limiter
+// holds the call, so a booking that has not reported an outcome is moved past a requested wait here.
 func (l *Limiter) delay(book *booking) (string, time.Duration) {
 	l.mut.Lock()
 	defer l.mut.Unlock()
 
-	delay := book.start.Sub(l.now())
+	now := l.now()
+
+	if !book.finished && l.pausedUntil.After(now) && book.start.Before(l.pausedUntil) {
+		l.move(now, book)
+	}
+
+	delay := book.start.Sub(now)
 	if delay <= 0 {
 		return "", 0
 	}
 
 	return book.reason, delay
+}
+
+// move books a reservation again at the earliest start the allowance and any requested wait permit,
+// and keeps it with the waiting reservations so a later Throttled outcome can move it too.
+func (l *Limiter) move(now time.Time, book *booking) {
+	l.remove(book.start, book.tokens)
+	l.dropExpired(now)
+
+	book.start, book.reason = l.nextStart(now, book.tokens)
+	l.insert(book.start, book.tokens)
+
+	if !slices.Contains(l.waiting, book) {
+		l.waiting = append(l.waiting, book)
+	}
 }
 
 // done applies the outcome of a call to the allowance, or returns the tokens of a call not made.
@@ -248,7 +284,8 @@ func (l *Limiter) dropExpired(now time.Time) {
 // under the allowance, and the reason for any wait.
 //
 // Reserved starts may lie in the future, so the check counts every start after the new window
-// begins, including later ones. That covers every window the new starts fall into.
+// begins, including later ones. That covers every window the new starts fall into. Tokens beyond
+// the allowance leave room for no other start, so they wait until the window is empty.
 func (l *Limiter) nextStart(now time.Time, tokens int) (time.Time, string) {
 	start := now
 

@@ -10,7 +10,7 @@ answers with throttles.
 // 100 calls per 10 seconds, in this process
 lim := slidingwindow.New(100, 10*time.Second)
 
-res, err := lim.Reserve(ctx, 1) // errors only for tokens < 1; never denies
+res, err := lim.Reserve(ctx, 1) // errors only for tokens < 1 or > limit; never denies
 _, delay := res.Delay()         // wait this long, then read Delay again: call once it is 0
 
 // report the outcome as with any ratelimit.Reservation
@@ -29,6 +29,11 @@ res.Done(ratelimit.Throttled, ratelimit.ThrottleParams{Delay: &retryAfter})
 - A `Throttled` outcome moves every reservation still waiting to the earliest
   start the lowered allowance and any Retry-After permit, in their original
   order. A reservation never moves earlier
+- A reservation that has not reported an outcome is moved past a Retry-After
+  when it reads `Delay`, even if its start has passed: reaching the start does
+  not mean the call was sent, for example while another limiter holds it
+- A reservation for more tokens than the lowered allowance waits until the
+  window is empty and then takes it alone. More than `limit` is an error
 - `Canceled` returns the reservation's tokens; `Failed` and `None` change nothing
 - `Done` counts once per reservation, however often it is called
 

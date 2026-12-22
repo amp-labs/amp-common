@@ -1,6 +1,7 @@
 package slidingwindow
 
 import (
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -8,7 +9,6 @@ import (
 
 	"github.com/amp-labs/amp-common/ratelimit"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // step is one action in a test case: a Reserve call, or the outcome of an earlier reservation.
@@ -170,6 +170,33 @@ func TestLimiter(t *testing.T) {
 			},
 		},
 		{
+			name:  "a Retry-After holds a reservation whose start has passed but that has not reported",
+			limit: 1,
+			steps: []step{
+				reserve(0, 1), // A, sent at once
+				reserve(0, 1), // B, may go at 10s, but is still held at 11s
+				throttleFirst(11*time.Second, 30*time.Second),
+				check(11*time.Second, 1), // B moves to 41s
+				reserve(11*time.Second, 1),
+			},
+			want: result{
+				Delays: []time.Duration{0, window, 40 * time.Second}, // the new call goes after B
+				Checks: []time.Duration{30 * time.Second},
+				Limit:  1,
+			},
+		},
+		{
+			name:  "a batch larger than the lowered allowance waits for an empty window",
+			limit: 5,
+			steps: []step{
+				reserve(0, 1),
+				throttleFirst(0, 0), // 4 per window
+				reserve(0, 5),       // goes alone, once the first call leaves the window
+				reserve(0, 1),       // waits until 3 of the batch leave
+			},
+			want: result{Delays: []time.Duration{0, window, 2 * window}, Limit: 4},
+		},
+		{
 			name:  "a 429 moves reservations already waiting under the lowered allowance",
 			limit: 5,
 			steps: []step{
@@ -279,11 +306,34 @@ func TestLimiter(t *testing.T) {
 	waitGroup.Wait()
 }
 
-func TestLimiterRejectsFewerThanOneToken(t *testing.T) {
+func TestLimiterRejectsTokensOutsideTheLimit(t *testing.T) {
 	t.Parallel()
 
-	rsrv, err := New(1, time.Second).Reserve(t.Context(), 0)
+	tests := []struct {
+		name    string
+		tokens  int
+		wantErr error
+	}{
+		{name: "fewer than one token", tokens: 0, wantErr: ErrInvalidTokens},
+		{name: "more tokens than the limit", tokens: 3, wantErr: ErrTooManyTokens},
+	}
 
-	require.ErrorIs(t, err, ErrInvalidTokens)
-	assert.Nil(t, rsrv)
+	var waitGroup sync.WaitGroup
+
+	for _, testCase := range tests {
+		waitGroup.Go(func() {
+			type outcome struct {
+				WantedError   bool
+				NoReservation bool
+			}
+
+			rsrv, err := New(2, time.Second).Reserve(t.Context(), testCase.tokens)
+
+			got := outcome{WantedError: errors.Is(err, testCase.wantErr), NoReservation: rsrv == nil}
+
+			assert.Equal(t, outcome{WantedError: true, NoReservation: true}, got, testCase.name)
+		})
+	}
+
+	waitGroup.Wait()
 }

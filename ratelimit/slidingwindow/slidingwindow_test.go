@@ -106,7 +106,7 @@ func TestLimiter(t *testing.T) {
 			want:  result{Delays: []time.Duration{0, 9 * time.Second}, Limit: 5},
 		},
 		{
-			name:  "each 429 lowers the allowance by a fifth",
+			name:  "each 429 lowers the allowance by 20%",
 			limit: 100,
 			steps: []step{
 				reserve(0, 1), reserve(0, 1),

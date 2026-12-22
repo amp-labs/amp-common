@@ -24,7 +24,7 @@ var (
 )
 
 const (
-	// adjustDivisor sets the size of each cut to the allowance: a fifth of it, and at least 1.
+	// adjustDivisor sets the size of each cut to the allowance: 20% of it, and at least 1.
 	adjustDivisor = 5
 
 	// raiseMultiplier multiplies the allowance after each full window without a 429.
@@ -37,7 +37,7 @@ const (
 // Limiter allows at most limit tokens in any period of one window, counted over a sliding window,
 // so that a service that counts calls over a rolling window does not see two bursts around a reset.
 //
-// The allowance starts at limit. Each Throttled outcome lowers it by a fifth (at least 1, never
+// The allowance starts at limit. Each Throttled outcome lowers it by 20% (at least 1, never
 // below 1), and each full window without one doubles it, back up to limit.
 // A Throttled outcome with a Delay, such as a Retry-After, holds every reservation until it passes.
 //
@@ -194,7 +194,7 @@ func (l *Limiter) recordOutcome(book *booking, status ratelimit.Status, params [
 	case ratelimit.Canceled:
 		l.removeStarts(book.start, book.tokens)
 	case ratelimit.Throttled:
-		l.cutAllowanceByFifth(now)
+		l.cutAllowanceBy20Percent(now)
 
 		for _, p := range params {
 			if p.Delay != nil {
@@ -244,9 +244,9 @@ func (l *Limiter) forgetStartedCalls(now time.Time) {
 	})
 }
 
-// cutAllowanceByFifth takes a fifth (at least 1) off the allowance, and keeps it at 1 or more.
-func (l *Limiter) cutAllowanceByFifth(now time.Time) {
-	l.limit = max(l.limit-fifthOfAllowance(l.limit), 1)
+// cutAllowanceBy20Percent takes 20% (at least 1) off the allowance, and keeps it at 1 or more.
+func (l *Limiter) cutAllowanceBy20Percent(now time.Time) {
+	l.limit = max(l.limit-twentyPercentOfAllowance(l.limit), 1)
 	l.lastAdjusted = now
 }
 
@@ -263,8 +263,8 @@ func (l *Limiter) doubleAllowancePerQuietWindow(now time.Time) {
 	}
 }
 
-// fifthOfAllowance is a fifth of the allowance, at least 1: the size of one cut after a 429.
-func fifthOfAllowance(limit int) int {
+// twentyPercentOfAllowance is 20% of the allowance, at least 1: the size of one cut after a 429.
+func twentyPercentOfAllowance(limit int) int {
 	return max(limit/adjustDivisor, 1)
 }
 

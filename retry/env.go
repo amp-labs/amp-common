@@ -21,7 +21,7 @@ func readOptionalDuration(
 
 	val, err := d.Value()
 	if err != nil {
-		logger.Warn(ctx, "failed to parse time.Duration value for env var %q: %w", key, err)
+		logger.Warn(ctx, "failed to parse time.Duration value for env var", "key", key, "error", err)
 
 		return optional.None[time.Duration]()
 	}
@@ -41,7 +41,7 @@ func readOptionalFloat(
 
 	val, err := f.Value()
 	if err != nil {
-		logger.Warn(ctx, "failed to parse float64 value for env var %q: %w", key, err)
+		logger.Warn(ctx, "failed to parse float64 value for env var", "key", key, "error", err)
 
 		return optional.None[float64]()
 	}
@@ -61,7 +61,7 @@ func readOptionalUint(
 
 	val, err := u.Value()
 	if err != nil {
-		logger.Warn(ctx, "failed to parse uint value for env var %q: %w", key, err)
+		logger.Warn(ctx, "failed to parse uint value for env var", "key", key, "error", err)
 
 		return optional.None[uint]()
 	}

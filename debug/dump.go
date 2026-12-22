@@ -27,6 +27,6 @@ func DumpJSON(ctx context.Context, v any, w io.Writer) {
 
 	err := encoder.Encode(v)
 	if err != nil {
-		logger.Fatal(ctx, "error marshaling to JSON: %w", "error", err)
+		logger.Fatal(ctx, "error marshaling to JSON", "error", err)
 	}
 }

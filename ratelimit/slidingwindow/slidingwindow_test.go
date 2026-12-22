@@ -15,15 +15,17 @@ import (
 type step struct {
 	at time.Duration // time since the start of the case
 
-	tokens int // tokens to reserve; zero means this step reports an outcome instead
+	tokens int // tokens to reserve; zero means this step reports an outcome or reads a delay instead
 
-	reservation int // index, among the case's Reserve calls, of the reservation to finish
+	reservation int  // index, among the case's Reserve calls, of the reservation to finish or read
+	check       bool // read the reservation's delay instead of reporting an outcome
 	status      ratelimit.Status
 	retryAfter  time.Duration
 }
 
 type result struct {
 	Delays []time.Duration // the delay of each Reserve call, in order
+	Checks []time.Duration // the delay read by each check step, in order
 	Limit  int             // the allowance after the last step
 }
 
@@ -33,6 +35,16 @@ func reserve(at time.Duration, tokens int) step {
 
 func finish(at time.Duration, reservation int, status ratelimit.Status) step {
 	return step{at: at, reservation: reservation, status: status}
+}
+
+// throttleFirst reports the case's first reservation as throttled, with a Retry-After if it is above 0.
+func throttleFirst(at time.Duration, retryAfter time.Duration) step {
+	return step{at: at, reservation: 0, status: ratelimit.Throttled, retryAfter: retryAfter}
+}
+
+// check reads an earlier reservation's delay again, as a caller does after waiting.
+func check(at time.Duration, reservation int) step {
+	return step{at: at, reservation: reservation, check: true}
 }
 
 // throttleAll reserves n tokens one at a time at the start of a case, then reports each as throttled.
@@ -133,14 +145,56 @@ func TestLimiter(t *testing.T) {
 			want: result{Delays: []time.Duration{0, 0, 0, 0, 0, 0, 0, 0}, Limit: 8},
 		},
 		{
-			name:  "a Retry-After holds every reservation until it passes",
+			name:  "a Retry-After holds reservations made after it until it passes",
 			limit: 10,
 			steps: []step{
 				reserve(0, 1),
-				{at: 0, reservation: 0, status: ratelimit.Throttled, retryAfter: 30 * time.Second},
+				throttleFirst(0, 30*time.Second),
 				reserve(time.Second, 1),
 			},
 			want: result{Delays: []time.Duration{0, 29 * time.Second}, Limit: 8},
+		},
+		{
+			name:  "a Retry-After also holds reservations already waiting",
+			limit: 1,
+			steps: []step{
+				reserve(0, 1), // A, sent at once
+				reserve(0, 1), // B, waits until 10s
+				throttleFirst(2*time.Second, 30*time.Second),
+				check(10*time.Second, 1), // B has waited, and must wait until 32s
+			},
+			want: result{
+				Delays: []time.Duration{0, window},
+				Checks: []time.Duration{22 * time.Second},
+				Limit:  1,
+			},
+		},
+		{
+			name:  "a 429 moves reservations already waiting under the lowered allowance",
+			limit: 5,
+			steps: []step{
+				reserve(0, 1), reserve(0, 1), reserve(0, 1), reserve(0, 1), reserve(0, 1),
+				reserve(0, 1), reserve(0, 1), reserve(0, 1), reserve(0, 1), reserve(0, 1),
+				throttleFirst(time.Second, 0), // 4 per window, so the fifth waiting one moves a window later
+				check(time.Second, 8), check(time.Second, 9),
+			},
+			want: result{
+				Delays: []time.Duration{0, 0, 0, 0, 0, window, window, window, window, window},
+				Checks: []time.Duration{9 * time.Second, 19 * time.Second},
+				Limit:  4,
+			},
+		},
+		{
+			name:  "canceling a moved reservation returns its new start",
+			limit: 1,
+			steps: []step{
+				reserve(0, 1),
+				reserve(0, 1),
+				throttleFirst(2*time.Second, 30*time.Second), // the second moves to 32s
+				finish(3*time.Second, 1, ratelimit.Canceled),
+				reserve(33*time.Second, 1), // after the pause, with no start left at 32s
+			},
+			want: result{Delays: []time.Duration{0, window, 0}, Limit: 1},
 		},
 		{
 			name:  "a canceled reservation returns its tokens",
@@ -182,21 +236,28 @@ func TestLimiter(t *testing.T) {
 				got          result
 			)
 
-			for _, s := range testCase.steps {
-				now = base.Add(s.at)
+			for _, testStep := range testCase.steps {
+				now = base.Add(testStep.at)
 
-				if s.tokens == 0 {
-					var params []ratelimit.ThrottleParams
-					if s.retryAfter > 0 {
-						params = append(params, ratelimit.ThrottleParams{Delay: &s.retryAfter})
-					}
-
-					reservations[s.reservation].Done(s.status, params...)
+				if testStep.check {
+					_, delay := reservations[testStep.reservation].Delay()
+					got.Checks = append(got.Checks, delay)
 
 					continue
 				}
 
-				rsrv, err := lim.Reserve(t.Context(), s.tokens)
+				if testStep.tokens == 0 {
+					var params []ratelimit.ThrottleParams
+					if testStep.retryAfter > 0 {
+						params = append(params, ratelimit.ThrottleParams{Delay: &testStep.retryAfter})
+					}
+
+					reservations[testStep.reservation].Done(testStep.status, params...)
+
+					continue
+				}
+
+				rsrv, err := lim.Reserve(t.Context(), testStep.tokens)
 				if err != nil {
 					t.Errorf("%s: Reserve: %v", testCase.name, err)
 

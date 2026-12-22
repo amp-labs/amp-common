@@ -36,8 +36,10 @@ const (
 // A Throttled outcome with a Delay, such as a Retry-After, holds every reservation until it passes.
 //
 // A reservation takes its tokens at the time its delay ends, so the caller makes the call after
-// waiting without asking again. Calls made through other Limiters, or other processes, are not
-// counted. A window of zero or less allows every call at once.
+// waiting without asking again. A Throttled outcome moves the reservations still waiting to the
+// earliest times the lowered allowance and any requested wait permit, so a caller that has waited
+// must read Delay again before making the call. Calls made through other Limiters, or other
+// processes, are not counted. A window of zero or less allows every call at once.
 type Limiter struct {
 	mut sync.Mutex
 
@@ -57,6 +59,19 @@ type Limiter struct {
 	// starts has the start time of every reserved token that may still be inside the window, in
 	// ascending order. Times after now belong to reservations that are still waiting.
 	starts []time.Time
+
+	// waiting has the reservations that may not have started yet, for a Throttled outcome to move.
+	waiting []*booking
+}
+
+// booking is the time a reservation's tokens start, and the reason for waiting until then.
+type booking struct {
+	start  time.Time
+	tokens int
+	reason string
+
+	// finished is set once the reservation reports an outcome, after which it is never moved.
+	finished bool
 }
 
 var _ ratelimit.Limiter = (*Limiter)(nil)
@@ -92,11 +107,15 @@ func (l *Limiter) Reserve(_ context.Context, tokens int) (ratelimit.Reservation,
 
 	l.raise(now)
 	l.dropExpired(now)
+	l.dropStarted(now)
 
 	start, reason := l.nextStart(now, tokens)
 	l.insert(start, tokens)
 
-	delay := start.Sub(now)
+	book := &booking{start: start, tokens: tokens, reason: reason}
+	if start.After(now) {
+		l.waiting = append(l.waiting, book)
+	}
 
 	// The fusions that combine limiters can report an outcome more than once, and a second
 	// Canceled must not return tokens that belong to another reservation.
@@ -104,30 +123,41 @@ func (l *Limiter) Reserve(_ context.Context, tokens int) (ratelimit.Reservation,
 
 	return ratelimit.NewReservationBuilder().
 		SetDelay(func() (string, time.Duration) {
-			if delay <= 0 {
-				return "", 0
-			}
-
-			return reason, delay
+			return l.delay(book)
 		}).
 		SetDone(func(status ratelimit.Status, throttleParams ...ratelimit.ThrottleParams) {
 			once.Do(func() {
-				l.done(start, tokens, status, throttleParams)
+				l.done(book, status, throttleParams)
 			})
 		}).
 		Build(), nil
 }
 
+// delay returns the time left until the booking starts, which a Throttled outcome can extend.
+func (l *Limiter) delay(book *booking) (string, time.Duration) {
+	l.mut.Lock()
+	defer l.mut.Unlock()
+
+	delay := book.start.Sub(l.now())
+	if delay <= 0 {
+		return "", 0
+	}
+
+	return book.reason, delay
+}
+
 // done applies the outcome of a call to the allowance, or returns the tokens of a call not made.
-func (l *Limiter) done(start time.Time, tokens int, status ratelimit.Status, params []ratelimit.ThrottleParams) {
+func (l *Limiter) done(book *booking, status ratelimit.Status, params []ratelimit.ThrottleParams) {
 	l.mut.Lock()
 	defer l.mut.Unlock()
 
 	now := l.now()
 
+	book.finished = true
+
 	switch status {
 	case ratelimit.Canceled:
-		l.remove(start, tokens)
+		l.remove(book.start, book.tokens)
 	case ratelimit.Throttled:
 		l.lower(now)
 
@@ -136,11 +166,47 @@ func (l *Limiter) done(start time.Time, tokens int, status ratelimit.Status, par
 				l.pausedUntil = latest(l.pausedUntil, now.Add(*p.Delay))
 			}
 		}
+
+		l.rebook(now)
 	case ratelimit.OK:
 		l.raise(now)
 	case ratelimit.Failed, ratelimit.None:
 		// A failure for another reason says nothing about the rate the service accepts.
 	}
+}
+
+// rebook moves every reservation still waiting to the earliest start that the lowered allowance and
+// any requested wait permit, keeping their order. A reservation never moves earlier.
+func (l *Limiter) rebook(now time.Time) {
+	l.dropStarted(now)
+
+	// Take back the tokens of every waiting reservation, to book them again below.
+	for _, book := range l.waiting {
+		l.remove(book.start, book.tokens)
+	}
+
+	slices.SortStableFunc(l.waiting, func(a, b *booking) int {
+		return a.start.Compare(b.start)
+	})
+
+	l.dropExpired(now)
+
+	// Book them again in their original order, so earlier reservations get the earlier starts.
+	for _, book := range l.waiting {
+		start, reason := l.nextStart(now, book.tokens)
+		if start.After(book.start) {
+			book.start, book.reason = start, reason
+		}
+
+		l.insert(book.start, book.tokens)
+	}
+}
+
+// dropStarted forgets the reservations that have started or finished, which are never moved.
+func (l *Limiter) dropStarted(now time.Time) {
+	l.waiting = slices.DeleteFunc(l.waiting, func(book *booking) bool {
+		return book.finished || !book.start.After(now)
+	})
 }
 
 // lower takes a fifth (at least 1) off the allowance, and keeps it at 1 or more.

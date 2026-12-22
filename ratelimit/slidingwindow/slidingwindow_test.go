@@ -170,7 +170,7 @@ func TestLimiter(t *testing.T) {
 			},
 		},
 		{
-			name:  "a Retry-After holds a reservation whose start has passed but that has not reported",
+			name:  "a Retry-After holds a reservation whose slot has passed but that has not reported",
 			limit: 1,
 			steps: []step{
 				reserve(0, 1), // A, sent at once
@@ -212,14 +212,14 @@ func TestLimiter(t *testing.T) {
 			},
 		},
 		{
-			name:  "canceling a moved reservation returns its new start",
+			name:  "canceling a moved reservation returns its new slot",
 			limit: 1,
 			steps: []step{
 				reserve(0, 1),
 				reserve(0, 1),
 				throttleFirstCall(2*time.Second, 30*time.Second), // the second moves to 32s
 				reportOutcome(3*time.Second, 1, ratelimit.Canceled),
-				reserve(33*time.Second, 1), // after the pause, with no start left at 32s
+				reserve(33*time.Second, 1), // after the pause, with no slot left at 32s
 			},
 			want: result{Delays: []time.Duration{0, window, 0}, Limit: 1},
 		},
@@ -256,7 +256,7 @@ func TestLimiter(t *testing.T) {
 			base := time.Unix(1_700_000_000, 0)
 			now := base
 
-			lim := newLimiter(testCase.limit, window, func() time.Time { return now })
+			lim := newLimiterWithClock(testCase.limit, window, func() time.Time { return now })
 
 			var (
 				reservations []ratelimit.Reservation

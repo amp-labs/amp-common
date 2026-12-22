@@ -64,17 +64,17 @@ type Limiter struct {
 	// pausedUntil is the end of the longest wait a throttled call asked for.
 	pausedUntil time.Time
 
-	// starts has the start time of every reserved token that may still be inside the window, in
-	// ascending order. Times after now belong to reservations that are still waiting.
-	starts []time.Time
+	// slots has one time per reserved token: when that token's call may go. It keeps those that may
+	// still be inside the window, in ascending order. Times after now belong to reservations still waiting.
+	slots []time.Time
 
-	// waiting has the reservations that may not have started yet, for a Throttled outcome to move.
+	// waiting has the reservations whose slot may not have come yet, for a Throttled outcome to move.
 	waiting []*booking
 }
 
-// booking is the time a reservation's tokens start, and the reason for waiting until then.
+// booking is a reservation's slot (when its call may go), its tokens, and the reason for waiting until then.
 type booking struct {
-	start  time.Time
+	slot   time.Time
 	tokens int
 	reason string
 
@@ -86,10 +86,10 @@ var _ ratelimit.Limiter = (*Limiter)(nil)
 
 // New returns a Limiter that allows limit tokens per window. A limit below 1 is treated as 1.
 func New(limit int, window time.Duration) *Limiter {
-	return newLimiter(limit, window, time.Now)
+	return newLimiterWithClock(limit, window, time.Now)
 }
 
-func newLimiter(limit int, window time.Duration, now func() time.Time) *Limiter {
+func newLimiterWithClock(limit int, window time.Duration, now func() time.Time) *Limiter {
 	limit = max(limit, 1)
 
 	return &Limiter{
@@ -119,14 +119,14 @@ func (l *Limiter) Reserve(_ context.Context, tokens int) (ratelimit.Reservation,
 	now := l.now()
 
 	l.doubleAllowancePerQuietWindow(now)
-	l.forgetCallsOutsideWindow(now)
-	l.forgetStartedCalls(now)
+	l.dropSlotsOutsideWindow(now)
+	l.dropReservationsNoLongerWaiting(now)
 
-	start, reason := l.earliestStart(now, tokens)
-	l.addStarts(start, tokens)
+	slot, reason := l.nextAvailableSlot(now, tokens)
+	l.addSlots(slot, tokens)
 
-	book := &booking{start: start, tokens: tokens, reason: reason}
-	if start.After(now) {
+	book := &booking{slot: slot, tokens: tokens, reason: reason}
+	if slot.After(now) {
 		l.waiting = append(l.waiting, book)
 	}
 
@@ -136,7 +136,7 @@ func (l *Limiter) Reserve(_ context.Context, tokens int) (ratelimit.Reservation,
 
 	return ratelimit.NewReservationBuilder().
 		SetDelay(func() (string, time.Duration) {
-			return l.timeUntilStart(book)
+			return l.delayUntilSlot(book)
 		}).
 		SetDone(func(status ratelimit.Status, throttleParams ...ratelimit.ThrottleParams) {
 			once.Do(func() {
@@ -146,20 +146,20 @@ func (l *Limiter) Reserve(_ context.Context, tokens int) (ratelimit.Reservation,
 		Build(), nil
 }
 
-// timeUntilStart returns the time left until the reservation's start. During a requested wait, a
-// reservation that has not reported an outcome is first rescheduled after the wait, since a start
+// delayUntilSlot returns the time left until the reservation's slot. During a requested wait, a
+// reservation that has not reported an outcome is first rescheduled after the wait, since a slot
 // that has passed does not mean the call was sent: another limiter may still hold it.
-func (l *Limiter) timeUntilStart(book *booking) (string, time.Duration) {
+func (l *Limiter) delayUntilSlot(book *booking) (string, time.Duration) {
 	l.mut.Lock()
 	defer l.mut.Unlock()
 
 	now := l.now()
 
-	if !book.finished && l.pausedUntil.After(now) && book.start.Before(l.pausedUntil) {
-		l.rescheduleAfterPause(now, book)
+	if !book.finished && l.pausedUntil.After(now) && book.slot.Before(l.pausedUntil) {
+		l.moveReservationToNextSlot(now, book)
 	}
 
-	delay := book.start.Sub(now)
+	delay := book.slot.Sub(now)
 	if delay <= 0 {
 		return "", 0
 	}
@@ -167,14 +167,14 @@ func (l *Limiter) timeUntilStart(book *booking) (string, time.Duration) {
 	return book.reason, delay
 }
 
-// rescheduleAfterPause books the reservation again at the earliest start after the requested wait
+// moveReservationToNextSlot books the reservation again at the next slot after the requested wait
 // that the allowance permits, and adds it back to the waiting reservations for later 429s to move.
-func (l *Limiter) rescheduleAfterPause(now time.Time, book *booking) {
-	l.removeStarts(book.start, book.tokens)
-	l.forgetCallsOutsideWindow(now)
+func (l *Limiter) moveReservationToNextSlot(now time.Time, book *booking) {
+	l.removeSlots(book.slot, book.tokens)
+	l.dropSlotsOutsideWindow(now)
 
-	book.start, book.reason = l.earliestStart(now, book.tokens)
-	l.addStarts(book.start, book.tokens)
+	book.slot, book.reason = l.nextAvailableSlot(now, book.tokens)
+	l.addSlots(book.slot, book.tokens)
 
 	if !slices.Contains(l.waiting, book) {
 		l.waiting = append(l.waiting, book)
@@ -192,17 +192,17 @@ func (l *Limiter) recordOutcome(book *booking, status ratelimit.Status, params [
 
 	switch status {
 	case ratelimit.Canceled:
-		l.removeStarts(book.start, book.tokens)
+		l.removeSlots(book.slot, book.tokens)
 	case ratelimit.Throttled:
 		l.cutAllowanceBy20Percent(now)
 
 		for _, p := range params {
 			if p.Delay != nil {
-				l.pausedUntil = later(l.pausedUntil, now.Add(*p.Delay))
+				l.pausedUntil = laterTime(l.pausedUntil, now.Add(*p.Delay))
 			}
 		}
 
-		l.rescheduleWaitingCalls(now)
+		l.rescheduleWaitingReservations(now)
 	case ratelimit.OK:
 		l.doubleAllowancePerQuietWindow(now)
 	case ratelimit.Failed, ratelimit.None:
@@ -210,37 +210,38 @@ func (l *Limiter) recordOutcome(book *booking, status ratelimit.Status, params [
 	}
 }
 
-// rescheduleWaitingCalls moves every reservation still waiting to the earliest start the lowered
+// rescheduleWaitingReservations moves every reservation still waiting to the next slot the lowered
 // allowance and any requested wait permit, keeping their order. A reservation never moves earlier.
-func (l *Limiter) rescheduleWaitingCalls(now time.Time) {
-	l.forgetStartedCalls(now)
+func (l *Limiter) rescheduleWaitingReservations(now time.Time) {
+	l.dropReservationsNoLongerWaiting(now)
 
 	// Take back the tokens of every waiting reservation, to book them again below.
 	for _, book := range l.waiting {
-		l.removeStarts(book.start, book.tokens)
+		l.removeSlots(book.slot, book.tokens)
 	}
 
 	slices.SortStableFunc(l.waiting, func(a, b *booking) int {
-		return a.start.Compare(b.start)
+		return a.slot.Compare(b.slot)
 	})
 
-	l.forgetCallsOutsideWindow(now)
+	l.dropSlotsOutsideWindow(now)
 
-	// Book them again in their original order, so earlier reservations get the earlier starts.
+	// Book them again in their original order, so earlier reservations get the earlier slots.
 	for _, book := range l.waiting {
-		start, reason := l.earliestStart(now, book.tokens)
-		if start.After(book.start) {
-			book.start, book.reason = start, reason
+		slot, reason := l.nextAvailableSlot(now, book.tokens)
+		if slot.After(book.slot) {
+			book.slot, book.reason = slot, reason
 		}
 
-		l.addStarts(book.start, book.tokens)
+		l.addSlots(book.slot, book.tokens)
 	}
 }
 
-// forgetStartedCalls forgets the reservations that have started or finished, which are never moved.
-func (l *Limiter) forgetStartedCalls(now time.Time) {
+// dropReservationsNoLongerWaiting takes off the waiting list the reservations whose slot has come or
+// that have finished, which are never moved.
+func (l *Limiter) dropReservationsNoLongerWaiting(now time.Time) {
 	l.waiting = slices.DeleteFunc(l.waiting, func(book *booking) bool {
-		return book.finished || !book.start.After(now)
+		return book.finished || !book.slot.After(now)
 	})
 }
 
@@ -268,64 +269,65 @@ func twentyPercentOfAllowance(limit int) int {
 	return max(limit/adjustDivisor, 1)
 }
 
-// forgetCallsOutsideWindow forgets the starts that are no longer inside the window ending now.
-func (l *Limiter) forgetCallsOutsideWindow(now time.Time) {
+// dropSlotsOutsideWindow forgets the slots that are no longer inside the window ending now.
+func (l *Limiter) dropSlotsOutsideWindow(now time.Time) {
 	cutoff := now.Add(-l.window)
 
-	expired := sort.Search(len(l.starts), func(i int) bool {
-		return l.starts[i].After(cutoff)
+	expired := sort.Search(len(l.slots), func(i int) bool {
+		return l.slots[i].After(cutoff)
 	})
 
-	l.starts = slices.Delete(l.starts, 0, expired)
+	l.slots = slices.Delete(l.slots, 0, expired)
 }
 
-// earliestStart returns the earliest time from now at which tokens more starts keep every window at or
-// under the allowance, and the reason for any wait.
+// nextAvailableSlot returns the earliest time from now at which `tokens` more slots keep every window at
+// or under the allowance, and the reason for any wait.
 //
-// Reserved starts may lie in the future, so the check counts every start after the new window
-// begins, including later ones. That covers every window the new starts fall into. Tokens beyond
-// the allowance leave room for no other start, so they wait until the window is empty.
-func (l *Limiter) earliestStart(now time.Time, tokens int) (time.Time, string) {
-	start := now
+// Reserved slots may lie in the future, so the check counts every slot after the new window
+// begins, including later ones. That covers every window the new slots fall into. Tokens beyond
+// the allowance leave room for no other slot, so they wait until the window is empty.
+func (l *Limiter) nextAvailableSlot(now time.Time, tokens int) (time.Time, string) {
+	slot := now
 
-	// The number of other starts that may remain in a window holding the new ones.
+	// The number of other slots that may remain in a window holding the new ones.
 	others := max(l.limit-tokens, 0)
 
-	if count := len(l.starts); count > others {
-		start = later(start, l.starts[count-others-1].Add(l.window))
+	if count := len(l.slots); count > others {
+		slot = laterTime(slot, l.slots[count-others-1].Add(l.window))
 	}
 
-	if l.pausedUntil.After(start) {
+	if l.pausedUntil.After(slot) {
 		return l.pausedUntil, reasonRetryAfter
 	}
 
-	return start, reasonWindow
+	return slot, reasonWindow
 }
 
-// addStarts records tokens starts at start, keeping the starts in order.
-func (l *Limiter) addStarts(start time.Time, tokens int) {
-	index := sort.Search(len(l.starts), func(i int) bool {
-		return l.starts[i].After(start)
+// addSlots records `tokens` slots at time slot, keeping the slots in order.
+func (l *Limiter) addSlots(slot time.Time, tokens int) {
+	index := sort.Search(len(l.slots), func(i int) bool {
+		return l.slots[i].After(slot)
 	})
 
-	l.starts = slices.Insert(l.starts, index, slices.Repeat([]time.Time{start}, tokens)...)
+	l.slots = slices.Insert(l.slots, index, slices.Repeat([]time.Time{slot}, tokens)...)
 }
 
-// removeStarts forgets tokens starts at start, if they are still recorded.
-func (l *Limiter) removeStarts(start time.Time, tokens int) {
-	first := sort.Search(len(l.starts), func(i int) bool {
-		return !l.starts[i].Before(start)
+// removeSlots forgets up to `tokens` slots at time slot, if they are still recorded.
+func (l *Limiter) removeSlots(slot time.Time, tokens int) {
+	first := sort.Search(len(l.slots), func(i int) bool {
+		return !l.slots[i].Before(slot)
 	})
 
 	end := first
-	for end < len(l.starts) && end-first < tokens && l.starts[end].Equal(start) {
+	for end < len(l.slots) && end-first < tokens && l.slots[end].Equal(slot) {
 		end++
 	}
 
-	l.starts = slices.Delete(l.starts, first, end)
+	l.slots = slices.Delete(l.slots, first, end)
 }
 
-func later(a, b time.Time) time.Time {
+// laterTime returns the later of two times.
+func laterTime(a, b time.Time) time.Time {
 	if a.After(b) {
 		return a
 	}

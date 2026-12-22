@@ -26,11 +26,11 @@ res.Done(ratelimit.Throttled, ratelimit.ThrottleParams{Delay: &retryAfter})
   per window that passed
 - A `Throttled` outcome with `ThrottleParams.Delay` (a Retry-After) holds every
   reservation until that time, including reservations already waiting
-- A `Throttled` outcome moves every reservation still waiting to the earliest
-  start the lowered allowance and any Retry-After permit, in their original
-  order. A reservation never moves earlier
+- A `Throttled` outcome moves every reservation still waiting to the next slot
+  the lowered allowance and any Retry-After permit, in their original order.
+  A reservation never moves earlier
 - A reservation that has not reported an outcome is moved past a Retry-After
-  when it reads `Delay`, even if its start has passed: reaching the start does
+  when it reads `Delay`, even if its slot has passed: reaching the slot does
   not mean the call was sent, for example while another limiter holds it
 - A reservation for more tokens than the lowered allowance waits until the
   window is empty and then takes it alone. More than `limit` is an error
@@ -39,9 +39,10 @@ res.Done(ratelimit.Throttled, ratelimit.ThrottleParams{Delay: &retryAfter})
 
 ## Gotchas
 
-- A reservation takes its tokens at the time its delay ends. Waiting
-  reservations count against later ones, so delays queue up behind each other
-- `Delay` reports the time left until the reservation's current start, which a
+- Each reserved token gets a slot: the time its call may go, which is when its
+  delay ends. Slots still ahead count against later reservations, so delays
+  queue up behind each other
+- `Delay` reports the time left until the reservation's current slot, which a
   `Throttled` outcome can push back. A caller that has waited must read it again
   before calling, or it may call during a Retry-After
 - The window slides: two bursts around a reset cannot exceed `limit` within
@@ -53,7 +54,7 @@ res.Done(ratelimit.Throttled, ratelimit.ThrottleParams{Delay: &retryAfter})
 ## Testing
 
 `slidingwindow_test.go` runs each case on its own `Limiter` with a fake clock
-(`newLimiter`), listing `Reserve` calls, outcomes and later reads of a
+(`newLimiterWithClock`), listing `Reserve` calls, outcomes and later reads of a
 reservation's delay, and compares the delays and the final allowance.
 
 ## Related

@@ -18,37 +18,37 @@ type step struct {
 	tokens int // tokens to reserve; zero means this step reports an outcome or reads a delay instead
 
 	reservation int  // index, among the case's Reserve calls, of the reservation to finish or read
-	check       bool // read the reservation's delay instead of reporting an outcome
+	readsDelay  bool // read the reservation's delay instead of reporting an outcome
 	status      ratelimit.Status
 	retryAfter  time.Duration
 }
 
 type result struct {
-	Delays []time.Duration // the delay of each Reserve call, in order
-	Checks []time.Duration // the delay read by each check step, in order
-	Limit  int             // the allowance after the last step
+	Delays     []time.Duration // the delay of each Reserve call, in order
+	DelaysRead []time.Duration // the delay read by each readDelay step, in order
+	Limit      int             // the allowance after the last step
 }
 
 func reserve(at time.Duration, tokens int) step {
 	return step{at: at, tokens: tokens}
 }
 
-func finish(at time.Duration, reservation int, status ratelimit.Status) step {
+func reportOutcome(at time.Duration, reservation int, status ratelimit.Status) step {
 	return step{at: at, reservation: reservation, status: status}
 }
 
-// throttleFirst reports the case's first reservation as throttled, with a Retry-After if it is above 0.
-func throttleFirst(at time.Duration, retryAfter time.Duration) step {
+// throttleFirstCall reports the case's first reservation as throttled, with a Retry-After if it is above 0.
+func throttleFirstCall(at time.Duration, retryAfter time.Duration) step {
 	return step{at: at, reservation: 0, status: ratelimit.Throttled, retryAfter: retryAfter}
 }
 
-// check reads an earlier reservation's delay again, as a caller does after waiting.
-func check(at time.Duration, reservation int) step {
-	return step{at: at, reservation: reservation, check: true}
+// readDelay reads an earlier reservation's delay again, as a caller does after waiting.
+func readDelay(at time.Duration, reservation int) step {
+	return step{at: at, reservation: reservation, readsDelay: true}
 }
 
-// throttleAll reserves n tokens one at a time at the start of a case, then reports each as throttled.
-func throttleAll(n int) []step {
+// reserveAndThrottle reserves n tokens one at a time at the start of a case, then reports each as throttled.
+func reserveAndThrottle(n int) []step {
 	steps := make([]step, 0, 2*n)
 
 	// Reserve every token before any 429 comes back, so each reservation sees the full allowance.
@@ -58,7 +58,7 @@ func throttleAll(n int) []step {
 
 	// Report each reservation as throttled.
 	for i := range n {
-		steps = append(steps, finish(0, i, ratelimit.Throttled))
+		steps = append(steps, reportOutcome(0, i, ratelimit.Throttled))
 	}
 
 	return steps
@@ -110,7 +110,7 @@ func TestLimiter(t *testing.T) {
 			limit: 100,
 			steps: []step{
 				reserve(0, 1), reserve(0, 1),
-				finish(0, 0, ratelimit.Throttled), finish(0, 1, ratelimit.Throttled),
+				reportOutcome(0, 0, ratelimit.Throttled), reportOutcome(0, 1, ratelimit.Throttled),
 			},
 			want: result{Delays: []time.Duration{0, 0}, Limit: 64},
 		},
@@ -119,7 +119,7 @@ func TestLimiter(t *testing.T) {
 			limit: 2,
 			steps: []step{
 				reserve(0, 1), reserve(0, 1),
-				finish(0, 0, ratelimit.Throttled), finish(0, 1, ratelimit.Throttled),
+				reportOutcome(0, 0, ratelimit.Throttled), reportOutcome(0, 1, ratelimit.Throttled),
 			},
 			want: result{Delays: []time.Duration{0, 0}, Limit: 1},
 		},
@@ -127,10 +127,10 @@ func TestLimiter(t *testing.T) {
 			name:  "a full window without a 429 doubles the allowance, up to the limit",
 			limit: 10,
 			steps: slices.Concat(
-				throttleAll(6), // 3
+				reserveAndThrottle(6), // 3
 				[]step{
-					reserve(10*time.Second, 1), finish(10*time.Second, 6, ratelimit.OK), // 6
-					reserve(20*time.Second, 1), finish(20*time.Second, 7, ratelimit.OK), // 10
+					reserve(10*time.Second, 1), reportOutcome(10*time.Second, 6, ratelimit.OK), // 6
+					reserve(20*time.Second, 1), reportOutcome(20*time.Second, 7, ratelimit.OK), // 10
 				},
 			),
 			want: result{Delays: []time.Duration{0, 0, 0, 0, 0, 0, 0, 0}, Limit: 10},
@@ -139,7 +139,7 @@ func TestLimiter(t *testing.T) {
 			name:  "idle windows each double the allowance",
 			limit: 10,
 			steps: slices.Concat(
-				throttleAll(7),                     // 2
+				reserveAndThrottle(7),              // 2
 				[]step{reserve(25*time.Second, 1)}, // 4, then 8
 			),
 			want: result{Delays: []time.Duration{0, 0, 0, 0, 0, 0, 0, 0}, Limit: 8},
@@ -149,7 +149,7 @@ func TestLimiter(t *testing.T) {
 			limit: 10,
 			steps: []step{
 				reserve(0, 1),
-				throttleFirst(0, 30*time.Second),
+				throttleFirstCall(0, 30*time.Second),
 				reserve(time.Second, 1),
 			},
 			want: result{Delays: []time.Duration{0, 29 * time.Second}, Limit: 8},
@@ -160,13 +160,13 @@ func TestLimiter(t *testing.T) {
 			steps: []step{
 				reserve(0, 1), // A, sent at once
 				reserve(0, 1), // B, waits until 10s
-				throttleFirst(2*time.Second, 30*time.Second),
-				check(10*time.Second, 1), // B has waited, and must wait until 32s
+				throttleFirstCall(2*time.Second, 30*time.Second),
+				readDelay(10*time.Second, 1), // B has waited, and must wait until 32s
 			},
 			want: result{
-				Delays: []time.Duration{0, window},
-				Checks: []time.Duration{22 * time.Second},
-				Limit:  1,
+				Delays:     []time.Duration{0, window},
+				DelaysRead: []time.Duration{22 * time.Second},
+				Limit:      1,
 			},
 		},
 		{
@@ -175,14 +175,14 @@ func TestLimiter(t *testing.T) {
 			steps: []step{
 				reserve(0, 1), // A, sent at once
 				reserve(0, 1), // B, may go at 10s, but is still held at 11s
-				throttleFirst(11*time.Second, 30*time.Second),
-				check(11*time.Second, 1), // B moves to 41s
+				throttleFirstCall(11*time.Second, 30*time.Second),
+				readDelay(11*time.Second, 1), // B moves to 41s
 				reserve(11*time.Second, 1),
 			},
 			want: result{
-				Delays: []time.Duration{0, window, 40 * time.Second}, // the new call goes after B
-				Checks: []time.Duration{30 * time.Second},
-				Limit:  1,
+				Delays:     []time.Duration{0, window, 40 * time.Second}, // the new call goes after B
+				DelaysRead: []time.Duration{30 * time.Second},
+				Limit:      1,
 			},
 		},
 		{
@@ -190,9 +190,9 @@ func TestLimiter(t *testing.T) {
 			limit: 5,
 			steps: []step{
 				reserve(0, 1),
-				throttleFirst(0, 0), // 4 per window
-				reserve(0, 5),       // goes alone, once the first call leaves the window
-				reserve(0, 1),       // waits until 3 of the batch leave
+				throttleFirstCall(0, 0), // 4 per window
+				reserve(0, 5),           // goes alone, once the first call leaves the window
+				reserve(0, 1),           // waits until 3 of the batch leave
 			},
 			want: result{Delays: []time.Duration{0, window, 2 * window}, Limit: 4},
 		},
@@ -202,13 +202,13 @@ func TestLimiter(t *testing.T) {
 			steps: []step{
 				reserve(0, 1), reserve(0, 1), reserve(0, 1), reserve(0, 1), reserve(0, 1),
 				reserve(0, 1), reserve(0, 1), reserve(0, 1), reserve(0, 1), reserve(0, 1),
-				throttleFirst(time.Second, 0), // 4 per window, so the fifth waiting one moves a window later
-				check(time.Second, 8), check(time.Second, 9),
+				throttleFirstCall(time.Second, 0), // 4 per window, so the fifth waiting one moves a window later
+				readDelay(time.Second, 8), readDelay(time.Second, 9),
 			},
 			want: result{
-				Delays: []time.Duration{0, 0, 0, 0, 0, window, window, window, window, window},
-				Checks: []time.Duration{9 * time.Second, 19 * time.Second},
-				Limit:  4,
+				Delays:     []time.Duration{0, 0, 0, 0, 0, window, window, window, window, window},
+				DelaysRead: []time.Duration{9 * time.Second, 19 * time.Second},
+				Limit:      4,
 			},
 		},
 		{
@@ -217,8 +217,8 @@ func TestLimiter(t *testing.T) {
 			steps: []step{
 				reserve(0, 1),
 				reserve(0, 1),
-				throttleFirst(2*time.Second, 30*time.Second), // the second moves to 32s
-				finish(3*time.Second, 1, ratelimit.Canceled),
+				throttleFirstCall(2*time.Second, 30*time.Second), // the second moves to 32s
+				reportOutcome(3*time.Second, 1, ratelimit.Canceled),
 				reserve(33*time.Second, 1), // after the pause, with no start left at 32s
 			},
 			want: result{Delays: []time.Duration{0, window, 0}, Limit: 1},
@@ -227,7 +227,7 @@ func TestLimiter(t *testing.T) {
 			name:  "a canceled reservation returns its tokens",
 			limit: 1,
 			steps: []step{
-				reserve(0, 1), finish(time.Second, 0, ratelimit.Canceled), reserve(time.Second, 1),
+				reserve(0, 1), reportOutcome(time.Second, 0, ratelimit.Canceled), reserve(time.Second, 1),
 			},
 			want: result{Delays: []time.Duration{0, 0}, Limit: 1},
 		},
@@ -236,7 +236,7 @@ func TestLimiter(t *testing.T) {
 			limit: 2,
 			steps: []step{
 				reserve(0, 1), reserve(0, 1),
-				finish(0, 0, ratelimit.Canceled), finish(0, 0, ratelimit.Canceled),
+				reportOutcome(0, 0, ratelimit.Canceled), reportOutcome(0, 0, ratelimit.Canceled),
 				reserve(time.Second, 1), reserve(time.Second, 1),
 			},
 			want: result{Delays: []time.Duration{0, 0, 0, 9 * time.Second}, Limit: 2},
@@ -244,7 +244,7 @@ func TestLimiter(t *testing.T) {
 		{
 			name:  "other failures leave the allowance alone",
 			limit: 10,
-			steps: []step{reserve(0, 1), finish(0, 0, ratelimit.Failed)},
+			steps: []step{reserve(0, 1), reportOutcome(0, 0, ratelimit.Failed)},
 			want:  result{Delays: []time.Duration{0}, Limit: 10},
 		},
 	}
@@ -266,9 +266,9 @@ func TestLimiter(t *testing.T) {
 			for _, testStep := range testCase.steps {
 				now = base.Add(testStep.at)
 
-				if testStep.check {
+				if testStep.readsDelay {
 					_, delay := reservations[testStep.reservation].Delay()
-					got.Checks = append(got.Checks, delay)
+					got.DelaysRead = append(got.DelaysRead, delay)
 
 					continue
 				}

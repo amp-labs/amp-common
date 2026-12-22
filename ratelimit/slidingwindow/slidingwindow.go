@@ -319,16 +319,17 @@ func (l *Limiter) addSlots(slot time.Time, tokens int) {
 
 // removeSlots forgets up to `tokens` slots at time slot, if they are still recorded.
 func (l *Limiter) removeSlots(slot time.Time, tokens int) {
-	firstMatch := sort.Search(len(l.slots), func(i int) bool {
+	removeFromIndex := sort.Search(len(l.slots), func(i int) bool {
 		return !l.slots[i].Before(slot)
 	})
 
-	afterLastMatch := firstMatch
-	for afterLastMatch < len(l.slots) && afterLastMatch-firstMatch < tokens && l.slots[afterLastMatch].Equal(slot) {
-		afterLastMatch++
+	// Cover up to `tokens` slots at that time; removeToIndex ends one past the last slot removed.
+	removeToIndex := removeFromIndex
+	for removeToIndex < len(l.slots) && removeToIndex-removeFromIndex < tokens && l.slots[removeToIndex].Equal(slot) {
+		removeToIndex++
 	}
 
-	l.slots = slices.Delete(l.slots, firstMatch, afterLastMatch)
+	l.slots = slices.Delete(l.slots, removeFromIndex, removeToIndex)
 }
 
 // laterTime returns the later of two times.

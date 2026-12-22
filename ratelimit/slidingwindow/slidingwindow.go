@@ -24,11 +24,11 @@ var (
 )
 
 const (
-	// adjustDivisor sets the size of each cut to the allowance: 20% of it, and at least 1.
-	adjustDivisor = 5
+	// allowanceCutDivisor sets the size of each cut to the allowance: 20% of it, and at least 1.
+	allowanceCutDivisor = 5
 
-	// raiseMultiplier multiplies the allowance after each full window without a 429.
-	raiseMultiplier = 2
+	// allowanceGrowthFactor multiplies the allowance after each full window without a 429.
+	allowanceGrowthFactor = 2
 
 	reasonWindow     = "sliding window limit"
 	reasonRetryAfter = "service asked to wait"
@@ -51,15 +51,17 @@ const (
 type Limiter struct {
 	mut sync.Mutex
 
-	maxLimit int
-	window   time.Duration
-	now      func() time.Time
+	// maxAllowance is the limit given to New: the most the allowance can reach.
+	maxAllowance int
+	window       time.Duration
+	// clock returns the current time; tests pass a fake one.
+	clock func() time.Time
 
-	// limit is the current allowance per window.
-	limit int
+	// allowance is how many tokens any one window may hold now: 429s lower it, quiet windows raise it.
+	allowance int
 
-	// lastAdjusted is when the allowance last went down, or when it last doubled.
-	lastAdjusted time.Time
+	// allowanceChangedAt is when the allowance last went down, or when it last doubled.
+	allowanceChangedAt time.Time
 
 	// pausedUntil is the end of the longest wait a throttled call asked for.
 	pausedUntil time.Time
@@ -68,18 +70,19 @@ type Limiter struct {
 	// still be inside the window, in ascending order. Times after now belong to reservations still waiting.
 	slots []time.Time
 
-	// waiting has the reservations whose slot may not have come yet, for a Throttled outcome to move.
-	waiting []*booking
+	// waitingReservations has the reservations whose slot may not have come yet, for a 429 to move.
+	waitingReservations []*reservationState
 }
 
-// booking is a reservation's slot (when its call may go), its tokens, and the reason for waiting until then.
-type booking struct {
+// reservationState is one reservation: its slot (when its call may go), its tokens, and the reason
+// for waiting until then.
+type reservationState struct {
 	slot   time.Time
 	tokens int
 	reason string
 
-	// finished is set once the reservation reports an outcome, after which it is never moved.
-	finished bool
+	// reportedOutcome is set once the reservation reports an outcome, after which it is never moved.
+	reportedOutcome bool
 }
 
 var _ ratelimit.Limiter = (*Limiter)(nil)
@@ -93,11 +96,11 @@ func newLimiterWithClock(limit int, window time.Duration, now func() time.Time) 
 	limit = max(limit, 1)
 
 	return &Limiter{
-		maxLimit:     limit,
-		window:       window,
-		now:          now,
-		limit:        limit,
-		lastAdjusted: now(),
+		maxAllowance:       limit,
+		window:             window,
+		clock:              now,
+		allowance:          limit,
+		allowanceChangedAt: now(),
 	}
 }
 
@@ -109,14 +112,14 @@ func (l *Limiter) Reserve(_ context.Context, tokens int) (ratelimit.Reservation,
 		return nil, fmt.Errorf("%w: got %d", ErrInvalidTokens, tokens)
 	}
 
-	if tokens > l.maxLimit {
-		return nil, fmt.Errorf("%w: got %d, limit %d", ErrTooManyTokens, tokens, l.maxLimit)
+	if tokens > l.maxAllowance {
+		return nil, fmt.Errorf("%w: got %d, limit %d", ErrTooManyTokens, tokens, l.maxAllowance)
 	}
 
 	l.mut.Lock()
 	defer l.mut.Unlock()
 
-	now := l.now()
+	now := l.clock()
 
 	l.doubleAllowancePerQuietWindow(now)
 	l.dropSlotsOutsideWindow(now)
@@ -125,9 +128,9 @@ func (l *Limiter) Reserve(_ context.Context, tokens int) (ratelimit.Reservation,
 	slot, reason := l.nextAvailableSlot(now, tokens)
 	l.addSlots(slot, tokens)
 
-	book := &booking{slot: slot, tokens: tokens, reason: reason}
+	reservation := &reservationState{slot: slot, tokens: tokens, reason: reason}
 	if slot.After(now) {
-		l.waiting = append(l.waiting, book)
+		l.waitingReservations = append(l.waitingReservations, reservation)
 	}
 
 	// The fusions that combine limiters can report an outcome more than once, and a second
@@ -136,11 +139,11 @@ func (l *Limiter) Reserve(_ context.Context, tokens int) (ratelimit.Reservation,
 
 	return ratelimit.NewReservationBuilder().
 		SetDelay(func() (string, time.Duration) {
-			return l.delayUntilSlot(book)
+			return l.delayUntilSlot(reservation)
 		}).
 		SetDone(func(status ratelimit.Status, throttleParams ...ratelimit.ThrottleParams) {
 			once.Do(func() {
-				l.recordOutcome(book, status, throttleParams)
+				l.recordOutcome(reservation, status, throttleParams)
 			})
 		}).
 		Build(), nil
@@ -149,56 +152,58 @@ func (l *Limiter) Reserve(_ context.Context, tokens int) (ratelimit.Reservation,
 // delayUntilSlot returns the time left until the reservation's slot. During a requested wait, a
 // reservation that has not reported an outcome is first rescheduled after the wait, since a slot
 // that has passed does not mean the call was sent: another limiter may still hold it.
-func (l *Limiter) delayUntilSlot(book *booking) (string, time.Duration) {
+func (l *Limiter) delayUntilSlot(reservation *reservationState) (string, time.Duration) {
 	l.mut.Lock()
 	defer l.mut.Unlock()
 
-	now := l.now()
+	now := l.clock()
 
-	if !book.finished && l.pausedUntil.After(now) && book.slot.Before(l.pausedUntil) {
-		l.moveReservationToNextSlot(now, book)
+	if !reservation.reportedOutcome && l.pausedUntil.After(now) && reservation.slot.Before(l.pausedUntil) {
+		l.moveReservationToNextSlot(now, reservation)
 	}
 
-	delay := book.slot.Sub(now)
+	delay := reservation.slot.Sub(now)
 	if delay <= 0 {
 		return "", 0
 	}
 
-	return book.reason, delay
+	return reservation.reason, delay
 }
 
 // moveReservationToNextSlot books the reservation again at the next slot after the requested wait
 // that the allowance permits, and adds it back to the waiting reservations for later 429s to move.
-func (l *Limiter) moveReservationToNextSlot(now time.Time, book *booking) {
-	l.removeSlots(book.slot, book.tokens)
+func (l *Limiter) moveReservationToNextSlot(now time.Time, reservation *reservationState) {
+	l.removeSlots(reservation.slot, reservation.tokens)
 	l.dropSlotsOutsideWindow(now)
 
-	book.slot, book.reason = l.nextAvailableSlot(now, book.tokens)
-	l.addSlots(book.slot, book.tokens)
+	reservation.slot, reservation.reason = l.nextAvailableSlot(now, reservation.tokens)
+	l.addSlots(reservation.slot, reservation.tokens)
 
-	if !slices.Contains(l.waiting, book) {
-		l.waiting = append(l.waiting, book)
+	if !slices.Contains(l.waitingReservations, reservation) {
+		l.waitingReservations = append(l.waitingReservations, reservation)
 	}
 }
 
 // recordOutcome applies the outcome of a call to the allowance, or returns the tokens of a call not made.
-func (l *Limiter) recordOutcome(book *booking, status ratelimit.Status, params []ratelimit.ThrottleParams) {
+func (l *Limiter) recordOutcome(
+	reservation *reservationState, status ratelimit.Status, throttleParams []ratelimit.ThrottleParams,
+) {
 	l.mut.Lock()
 	defer l.mut.Unlock()
 
-	now := l.now()
+	now := l.clock()
 
-	book.finished = true
+	reservation.reportedOutcome = true
 
 	switch status {
 	case ratelimit.Canceled:
-		l.removeSlots(book.slot, book.tokens)
+		l.removeSlots(reservation.slot, reservation.tokens)
 	case ratelimit.Throttled:
 		l.cutAllowanceBy20Percent(now)
 
-		for _, p := range params {
-			if p.Delay != nil {
-				l.pausedUntil = laterTime(l.pausedUntil, now.Add(*p.Delay))
+		for _, throttleParam := range throttleParams {
+			if throttleParam.Delay != nil {
+				l.pausedUntil = laterTime(l.pausedUntil, now.Add(*throttleParam.Delay))
 			}
 		}
 
@@ -216,39 +221,39 @@ func (l *Limiter) rescheduleWaitingReservations(now time.Time) {
 	l.dropReservationsNoLongerWaiting(now)
 
 	// Take back the tokens of every waiting reservation, to book them again below.
-	for _, book := range l.waiting {
-		l.removeSlots(book.slot, book.tokens)
+	for _, reservation := range l.waitingReservations {
+		l.removeSlots(reservation.slot, reservation.tokens)
 	}
 
-	slices.SortStableFunc(l.waiting, func(a, b *booking) int {
+	slices.SortStableFunc(l.waitingReservations, func(a, b *reservationState) int {
 		return a.slot.Compare(b.slot)
 	})
 
 	l.dropSlotsOutsideWindow(now)
 
 	// Book them again in their original order, so earlier reservations get the earlier slots.
-	for _, book := range l.waiting {
-		slot, reason := l.nextAvailableSlot(now, book.tokens)
-		if slot.After(book.slot) {
-			book.slot, book.reason = slot, reason
+	for _, reservation := range l.waitingReservations {
+		slot, reason := l.nextAvailableSlot(now, reservation.tokens)
+		if slot.After(reservation.slot) {
+			reservation.slot, reservation.reason = slot, reason
 		}
 
-		l.addSlots(book.slot, book.tokens)
+		l.addSlots(reservation.slot, reservation.tokens)
 	}
 }
 
 // dropReservationsNoLongerWaiting takes off the waiting list the reservations whose slot has come or
-// that have finished, which are never moved.
+// that have reported an outcome, which are never moved.
 func (l *Limiter) dropReservationsNoLongerWaiting(now time.Time) {
-	l.waiting = slices.DeleteFunc(l.waiting, func(book *booking) bool {
-		return book.finished || !book.slot.After(now)
+	l.waitingReservations = slices.DeleteFunc(l.waitingReservations, func(reservation *reservationState) bool {
+		return reservation.reportedOutcome || !reservation.slot.After(now)
 	})
 }
 
 // cutAllowanceBy20Percent takes 20% (at least 1) off the allowance, and keeps it at 1 or more.
 func (l *Limiter) cutAllowanceBy20Percent(now time.Time) {
-	l.limit = max(l.limit-twentyPercentOfAllowance(l.limit), 1)
-	l.lastAdjusted = now
+	l.allowance = max(l.allowance-twentyPercentOfAllowance(l.allowance), 1)
+	l.allowanceChangedAt = now
 }
 
 // doubleAllowancePerQuietWindow doubles the allowance for each full window since it last changed, up
@@ -258,26 +263,26 @@ func (l *Limiter) doubleAllowancePerQuietWindow(now time.Time) {
 		return
 	}
 
-	for l.limit < l.maxLimit && now.Sub(l.lastAdjusted) >= l.window {
-		l.limit = min(l.limit*raiseMultiplier, l.maxLimit)
-		l.lastAdjusted = l.lastAdjusted.Add(l.window)
+	for l.allowance < l.maxAllowance && now.Sub(l.allowanceChangedAt) >= l.window {
+		l.allowance = min(l.allowance*allowanceGrowthFactor, l.maxAllowance)
+		l.allowanceChangedAt = l.allowanceChangedAt.Add(l.window)
 	}
 }
 
 // twentyPercentOfAllowance is 20% of the allowance, at least 1: the size of one cut after a 429.
 func twentyPercentOfAllowance(limit int) int {
-	return max(limit/adjustDivisor, 1)
+	return max(limit/allowanceCutDivisor, 1)
 }
 
 // dropSlotsOutsideWindow forgets the slots that are no longer inside the window ending now.
 func (l *Limiter) dropSlotsOutsideWindow(now time.Time) {
-	cutoff := now.Add(-l.window)
+	windowStart := now.Add(-l.window)
 
-	expired := sort.Search(len(l.slots), func(i int) bool {
-		return l.slots[i].After(cutoff)
+	slotsOutsideWindow := sort.Search(len(l.slots), func(i int) bool {
+		return l.slots[i].After(windowStart)
 	})
 
-	l.slots = slices.Delete(l.slots, 0, expired)
+	l.slots = slices.Delete(l.slots, 0, slotsOutsideWindow)
 }
 
 // nextAvailableSlot returns the earliest time from now at which `tokens` more slots keep every window at
@@ -285,15 +290,15 @@ func (l *Limiter) dropSlotsOutsideWindow(now time.Time) {
 //
 // Reserved slots may lie in the future, so the check counts every slot after the new window
 // begins, including later ones. That covers every window the new slots fall into. Tokens beyond
-// the allowance leave room for no other slot, so they wait until the window is empty.
+// the allowance leave room for no existing slot, so they wait until the window is empty.
 func (l *Limiter) nextAvailableSlot(now time.Time, tokens int) (time.Time, string) {
 	slot := now
 
-	// The number of other slots that may remain in a window holding the new ones.
-	others := max(l.limit-tokens, 0)
+	// The number of existing slots that may share a window with the new ones.
+	existingSlotsAllowed := max(l.allowance-tokens, 0)
 
-	if count := len(l.slots); count > others {
-		slot = laterTime(slot, l.slots[count-others-1].Add(l.window))
+	if existingSlots := len(l.slots); existingSlots > existingSlotsAllowed {
+		slot = laterTime(slot, l.slots[existingSlots-existingSlotsAllowed-1].Add(l.window))
 	}
 
 	if l.pausedUntil.After(slot) {
@@ -305,25 +310,25 @@ func (l *Limiter) nextAvailableSlot(now time.Time, tokens int) (time.Time, strin
 
 // addSlots records `tokens` slots at time slot, keeping the slots in order.
 func (l *Limiter) addSlots(slot time.Time, tokens int) {
-	index := sort.Search(len(l.slots), func(i int) bool {
+	insertAt := sort.Search(len(l.slots), func(i int) bool {
 		return l.slots[i].After(slot)
 	})
 
-	l.slots = slices.Insert(l.slots, index, slices.Repeat([]time.Time{slot}, tokens)...)
+	l.slots = slices.Insert(l.slots, insertAt, slices.Repeat([]time.Time{slot}, tokens)...)
 }
 
 // removeSlots forgets up to `tokens` slots at time slot, if they are still recorded.
 func (l *Limiter) removeSlots(slot time.Time, tokens int) {
-	first := sort.Search(len(l.slots), func(i int) bool {
+	firstMatch := sort.Search(len(l.slots), func(i int) bool {
 		return !l.slots[i].Before(slot)
 	})
 
-	end := first
-	for end < len(l.slots) && end-first < tokens && l.slots[end].Equal(slot) {
-		end++
+	afterLastMatch := firstMatch
+	for afterLastMatch < len(l.slots) && afterLastMatch-firstMatch < tokens && l.slots[afterLastMatch].Equal(slot) {
+		afterLastMatch++
 	}
 
-	l.slots = slices.Delete(l.slots, first, end)
+	l.slots = slices.Delete(l.slots, firstMatch, afterLastMatch)
 }
 
 // laterTime returns the later of two times.

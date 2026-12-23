@@ -1,5 +1,39 @@
 steps:
-  - name: >-
+  - id: github-app-token
+    name: >-
+      us-west1-docker.pkg.dev/$PROJECT_ID/builder-images/base-cloudbuild:refreshed
+    args:
+      - '-c'
+      - |
+        # Gets a GitHub token for the "Ampersand Cloud Build" GitHub App (App ID 6293471), whose
+        # private key is in Secret Manager. The token lasts one hour; the next step reads it from
+        # /workspace.
+        set -euo pipefail
+        command -v openssl >/dev/null || { apt-get update -qq && apt-get install -y -qq openssl >/dev/null; }
+
+        APP_ID=6293471
+        KEY_FILE="$(mktemp)"
+        chmod 600 "$$KEY_FILE"
+        gcloud secrets versions access latest --secret=github-app-cloud-build-key > "$$KEY_FILE"
+
+        b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+
+        NOW="$(date +%s)"
+        JWT_HEADER="$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)"
+        JWT_PAYLOAD="$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' "$$((NOW - 60))" "$$((NOW + 540))" "$$APP_ID" | b64url)"
+        JWT_SIGNATURE="$(printf '%s.%s' "$$JWT_HEADER" "$$JWT_PAYLOAD" | openssl dgst -sha256 -sign "$$KEY_FILE" | b64url)"
+        rm -f "$$KEY_FILE"
+        JWT="$$JWT_HEADER.$$JWT_PAYLOAD.$$JWT_SIGNATURE"
+
+        INSTALLATION_ID="$(curl -fsS -H "Authorization: Bearer $$JWT" -H "Accept: application/vnd.github+json" \
+          https://api.github.com/orgs/amp-labs/installation | jq -r .id)"
+        (umask 077; curl -fsS -X POST -H "Authorization: Bearer $$JWT" -H "Accept: application/vnd.github+json" \
+          "https://api.github.com/app/installations/$$INSTALLATION_ID/access_tokens" | jq -r .token > /workspace/.github-token)
+        test -s /workspace/.github-token
+        echo "GitHub App installation token ready"
+    entrypoint: bash
+  - id: update-dependents
+    name: >-
       us-west1-docker.pkg.dev/$PROJECT_ID/builder-images/base-cloudbuild:refreshed
     args:
       - '-c'
@@ -8,27 +42,6 @@ steps:
         set -euo pipefail
         CB_ROOT_DIR="$(pwd)"
 
-        gcloud secrets versions access latest --secret=github-ops-ssh-key > /root/.ssh/id_ed25519-ops
-        chmod 600 /root/.ssh/id_ed25519-ops
-
-        gcloud secrets versions access latest --secret=github-amp-common-ssh-key > /root/.ssh/id_ed25519-common
-        chmod 600 /root/.ssh/id_ed25519-common
-
-        # github-ops: push with the ops key (has write access to the target repos).
-        # github.com: fetch private modules (go get) with the amp-common key.
-        cat <<EOF > /root/.ssh/config
-        Host github-ops
-          HostName github.com
-          User git
-          IdentityFile ~/.ssh/id_ed25519-ops
-
-        Host github.com
-          HostName github.com
-          User git
-          IdentityFile ~/.ssh/id_ed25519-common
-        EOF
-
-        git config --global url."ssh://git@github.com/".insteadOf https://github.com/
         git config --global user.email "devops@withampersand.com"
         git config --global user.name "Ampersand Ops"
 
@@ -41,10 +54,15 @@ steps:
         export REPO_FULL_NAME=${REPO_FULL_NAME}
         export GOPRIVATE="github.com/amp-labs/*"
 
-        T="$(gcloud secrets versions access latest --secret=github-ops-token)"
-        export GH_TOKEN="$$T"
+        # The GitHub App token made by the previous step.
+        GH_TOKEN="$(cat /workspace/.github-token)"
+        export GH_TOKEN
 
-        ssh-keyscan -t rsa github.com >> /root/.ssh/known_hosts
+        # The image rewrites amp-labs URLs to SSH. Remove those rules so that clones, pushes and
+        # go get use HTTPS with the token.
+        { git config --global --get-regexp '^url\..*\.insteadof$' || true; } | awk '{print $$1}' | sort -u | \
+          while read -r key; do git config --global --unset-all "$$key"; done
+        gh auth setup-git
 
         U="https://github.com/amp-labs/amp-common/commit/${COMMIT_SHA}"
         TR="https://github.com/amp-labs/amp-common/tree/main"
@@ -57,7 +75,7 @@ steps:
 
           cd "$$CB_ROOT_DIR"
           rm -rf "$$repo"
-          git clone --depth=1 "git@github-ops:amp-labs/$$repo.git" -b main
+          git clone --depth=1 "https://github.com/amp-labs/$$repo.git" -b main
           cd "$$repo"
 
           # Ensure the label the automation filters on exists (no-op if present).

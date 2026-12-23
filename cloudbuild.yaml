@@ -60,7 +60,7 @@ steps:
 
         # The image rewrites amp-labs URLs to SSH. Remove those rules so that clones, pushes and
         # go get use HTTPS with the token.
-        { git config --global --get-regexp '^url\..*\.insteadof$' || true; } | awk '{print $$1}' | sort -u | \
+        { git config --global --get-regexp '^url\..*\.insteadof$$' || true; } | awk '{print $$1}' | sort -u | \
           while read -r key; do git config --global --unset-all "$$key"; done
         gh auth setup-git
 

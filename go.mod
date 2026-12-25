@@ -20,7 +20,7 @@ require (
 	github.com/manifoldco/promptui v0.9.0
 	github.com/neilotoole/slogt v1.1.0
 	github.com/oapi-codegen/runtime v1.10.0
-	github.com/pierrec/lz4/v4 v4.1.35
+	github.com/pierrec/lz4/v4 v4.2.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/rs/dnscache v0.0.0-20230804202142-fc85eb664529

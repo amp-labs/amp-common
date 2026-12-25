@@ -256,6 +256,17 @@ func TestGetValue(t *testing.T) {
 			errString: "parent is null",
 		},
 		{
+			name: "null in middle of path after wildcard",
+			input: map[string]any{
+				"items": []any{
+					map[string]any{"address": nil},
+				},
+			},
+			path:      "$['items'][*]['address']['city']",
+			wantErr:   true,
+			errString: "segment 3 ('city'), parent is null",
+		},
+		{
 			name: "type mismatch - string not map",
 			input: map[string]any{
 				"user": "not a map",

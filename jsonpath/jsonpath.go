@@ -256,7 +256,7 @@ func getValue(input map[string]any, path string, caseInsensitive bool, offset in
 		if value == nil && segmentIndex < len(segments)-1 {
 			return nil, fmt.Errorf(
 				"%w: segment %d ('%s'), parent is null",
-				ErrPathSegmentNotFound, globalIndex+1, segments[globalIndex+1].Key,
+				ErrPathSegmentNotFound, globalIndex+1, segments[segmentIndex+1].Key,
 			)
 		}
 

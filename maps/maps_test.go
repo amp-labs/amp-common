@@ -214,6 +214,19 @@ func TestCaseInsensitiveMap_Remove(t *testing.T) {
 
 		assert.Equal(t, 1, m.Size())
 	})
+
+	t.Run("no-op for non-existent key when empty key is present", func(t *testing.T) {
+		t.Parallel()
+
+		m := maps.NewCaseInsensitiveMap[string](nil)
+		m.Add("", "empty")
+		m.Remove("missing")
+
+		assert.Equal(t, 1, m.Size())
+		_, val, ok := m.Get("", true)
+		assert.True(t, ok)
+		assert.Equal(t, "empty", val)
+	})
 }
 
 func TestCaseInsensitiveMap_RemoveAll(t *testing.T) {

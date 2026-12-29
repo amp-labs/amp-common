@@ -2560,7 +2560,7 @@ type Installation struct {
 	// ResolvedConfig The installation's config with the integration's latest revision merged in: the
 	// values reads, subscriptions and proxy calls use. Values set in `config` win over the
 	// revision. Only returned by getInstallation when `includeResolvedConfig=true`.
-	ResolvedConfig *Config `json:"resolvedConfig,omitempty"`
+	ResolvedConfig *ResolvedConfig `json:"resolvedConfig,omitempty"`
 
 	// UpdateTime The time the installation was last updated with a new config.
 	UpdateTime *time.Time `json:"updateTime,omitempty"`
@@ -3471,6 +3471,14 @@ type RedirectResponse struct {
 
 	// Url The URL the client should open to continue the flow.
 	Url string `json:"url"`
+}
+
+// ResolvedConfig An installation's config content merged with an integration revision.
+type ResolvedConfig struct {
+	Content ConfigContent `json:"content"`
+
+	// RevisionId The ID of the integration's latest revision, which the config was resolved against.
+	RevisionId string `json:"revisionId"`
 }
 
 // Revision defines model for Revision.

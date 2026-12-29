@@ -68,15 +68,15 @@ func (s *CaseInsensitiveMap[V]) AddAll(keyValueMap map[string]V) {
 // If the key doesn't exist, this is a no-op.
 func (s *CaseInsensitiveMap[V]) Remove(key string) {
 	ciKey := strings.ToLower(key)
-	csKey := s.kl[ciKey]
 
-	if s.cs != nil {
-		delete(s.cs, csKey)
+	csKey, exists := s.kl[ciKey]
+	if !exists {
+		return
 	}
 
-	if s.ci != nil {
-		delete(s.ci, strings.ToLower(key))
-	}
+	delete(s.cs, csKey)
+	delete(s.ci, ciKey)
+	delete(s.kl, ciKey)
 }
 
 // RemoveAll removes multiple key-value pairs from the map.

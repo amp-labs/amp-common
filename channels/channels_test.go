@@ -222,6 +222,39 @@ func TestInfiniteChan_BasicSendReceive(t *testing.T) {
 	assert.Equal(t, 3, <-output)
 }
 
+func TestInfiniteChan_LenReportsQueuedValues(t *testing.T) {
+	t.Parallel()
+
+	input, output, lenFunc := InfiniteChan[int]()
+
+	assert.Equal(t, 0, lenFunc())
+
+	for i := range 5 {
+		input <- i
+	}
+
+	require.Eventually(t, func() bool {
+		return lenFunc() == 5
+	}, time.Second, time.Millisecond)
+
+	assert.Equal(t, 0, <-output)
+	assert.Equal(t, 1, <-output)
+
+	require.Eventually(t, func() bool {
+		return lenFunc() == 3
+	}, time.Second, time.Millisecond)
+
+	close(input)
+
+	for range 3 {
+		<-output
+	}
+
+	require.Eventually(t, func() bool {
+		return lenFunc() == 0
+	}, time.Second, time.Millisecond)
+}
+
 func TestInfiniteChan_SendWithoutBlocking(t *testing.T) {
 	t.Parallel()
 

@@ -289,13 +289,52 @@ func (e CreateEventEnabled) Valid() bool {
 
 // Defines values for CreateJWTKeyRequestAlgorithm.
 const (
-	RS256 CreateJWTKeyRequestAlgorithm = "RS256"
+	CreateJWTKeyRequestAlgorithmES256   CreateJWTKeyRequestAlgorithm = "ES256"
+	CreateJWTKeyRequestAlgorithmES384   CreateJWTKeyRequestAlgorithm = "ES384"
+	CreateJWTKeyRequestAlgorithmES512   CreateJWTKeyRequestAlgorithm = "ES512"
+	CreateJWTKeyRequestAlgorithmEd25519 CreateJWTKeyRequestAlgorithm = "Ed25519"
+	CreateJWTKeyRequestAlgorithmHS256   CreateJWTKeyRequestAlgorithm = "HS256"
+	CreateJWTKeyRequestAlgorithmMLDSA44 CreateJWTKeyRequestAlgorithm = "ML-DSA-44"
+	CreateJWTKeyRequestAlgorithmMLDSA65 CreateJWTKeyRequestAlgorithm = "ML-DSA-65"
+	CreateJWTKeyRequestAlgorithmMLDSA87 CreateJWTKeyRequestAlgorithm = "ML-DSA-87"
+	CreateJWTKeyRequestAlgorithmPS256   CreateJWTKeyRequestAlgorithm = "PS256"
+	CreateJWTKeyRequestAlgorithmPS384   CreateJWTKeyRequestAlgorithm = "PS384"
+	CreateJWTKeyRequestAlgorithmPS512   CreateJWTKeyRequestAlgorithm = "PS512"
+	CreateJWTKeyRequestAlgorithmRS256   CreateJWTKeyRequestAlgorithm = "RS256"
+	CreateJWTKeyRequestAlgorithmRS384   CreateJWTKeyRequestAlgorithm = "RS384"
+	CreateJWTKeyRequestAlgorithmRS512   CreateJWTKeyRequestAlgorithm = "RS512"
 )
 
 // Valid indicates whether the value is a known member of the CreateJWTKeyRequestAlgorithm enum.
 func (e CreateJWTKeyRequestAlgorithm) Valid() bool {
 	switch e {
-	case RS256:
+	case CreateJWTKeyRequestAlgorithmES256:
+		return true
+	case CreateJWTKeyRequestAlgorithmES384:
+		return true
+	case CreateJWTKeyRequestAlgorithmES512:
+		return true
+	case CreateJWTKeyRequestAlgorithmEd25519:
+		return true
+	case CreateJWTKeyRequestAlgorithmHS256:
+		return true
+	case CreateJWTKeyRequestAlgorithmMLDSA44:
+		return true
+	case CreateJWTKeyRequestAlgorithmMLDSA65:
+		return true
+	case CreateJWTKeyRequestAlgorithmMLDSA87:
+		return true
+	case CreateJWTKeyRequestAlgorithmPS256:
+		return true
+	case CreateJWTKeyRequestAlgorithmPS384:
+		return true
+	case CreateJWTKeyRequestAlgorithmPS512:
+		return true
+	case CreateJWTKeyRequestAlgorithmRS256:
+		return true
+	case CreateJWTKeyRequestAlgorithmRS384:
+		return true
+	case CreateJWTKeyRequestAlgorithmRS512:
 		return true
 	default:
 		return false
@@ -613,13 +652,52 @@ func (e JSONPatchOperationOp) Valid() bool {
 
 // Defines values for JWTKeyAlgorithm.
 const (
-	RSA JWTKeyAlgorithm = "RSA"
+	JWTKeyAlgorithmES256   JWTKeyAlgorithm = "ES256"
+	JWTKeyAlgorithmES384   JWTKeyAlgorithm = "ES384"
+	JWTKeyAlgorithmES512   JWTKeyAlgorithm = "ES512"
+	JWTKeyAlgorithmEd25519 JWTKeyAlgorithm = "Ed25519"
+	JWTKeyAlgorithmHS256   JWTKeyAlgorithm = "HS256"
+	JWTKeyAlgorithmMLDSA44 JWTKeyAlgorithm = "ML-DSA-44"
+	JWTKeyAlgorithmMLDSA65 JWTKeyAlgorithm = "ML-DSA-65"
+	JWTKeyAlgorithmMLDSA87 JWTKeyAlgorithm = "ML-DSA-87"
+	JWTKeyAlgorithmPS256   JWTKeyAlgorithm = "PS256"
+	JWTKeyAlgorithmPS384   JWTKeyAlgorithm = "PS384"
+	JWTKeyAlgorithmPS512   JWTKeyAlgorithm = "PS512"
+	JWTKeyAlgorithmRS256   JWTKeyAlgorithm = "RS256"
+	JWTKeyAlgorithmRS384   JWTKeyAlgorithm = "RS384"
+	JWTKeyAlgorithmRS512   JWTKeyAlgorithm = "RS512"
 )
 
 // Valid indicates whether the value is a known member of the JWTKeyAlgorithm enum.
 func (e JWTKeyAlgorithm) Valid() bool {
 	switch e {
-	case RSA:
+	case JWTKeyAlgorithmES256:
+		return true
+	case JWTKeyAlgorithmES384:
+		return true
+	case JWTKeyAlgorithmES512:
+		return true
+	case JWTKeyAlgorithmEd25519:
+		return true
+	case JWTKeyAlgorithmHS256:
+		return true
+	case JWTKeyAlgorithmMLDSA44:
+		return true
+	case JWTKeyAlgorithmMLDSA65:
+		return true
+	case JWTKeyAlgorithmMLDSA87:
+		return true
+	case JWTKeyAlgorithmPS256:
+		return true
+	case JWTKeyAlgorithmPS384:
+		return true
+	case JWTKeyAlgorithmPS512:
+		return true
+	case JWTKeyAlgorithmRS256:
+		return true
+	case JWTKeyAlgorithmRS384:
+		return true
+	case JWTKeyAlgorithmRS512:
 		return true
 	default:
 		return false
@@ -1739,19 +1817,32 @@ type CreateEvent struct {
 // CreateEventEnabled If always, the integration will subscribe to create events by default.
 type CreateEventEnabled string
 
-// CreateJWTKeyRequest defines model for CreateJWTKeyRequest.
+// CreateJWTKeyRequest Send `secret` when `algorithm` is `HS256`, and `publicKeyPem` for every other algorithm.
 type CreateJWTKeyRequest struct {
-	// Algorithm The cryptographic JWT signing algorithm (currently only RS256 is supported)
+	// Algorithm The algorithm you sign your JWTs with. We recommend `ML-DSA-65` if your JWT library supports it.
+	// Only the `ML-DSA` algorithms and `HS256` are post-quantum: the others can be broken by a large
+	// enough quantum computer.
 	Algorithm CreateJWTKeyRequestAlgorithm `json:"algorithm"`
 
 	// Label Human-readable label for the JWT key
 	Label string `json:"label"`
 
-	// PublicKeyPem RSA public key in PEM format for JWT signature verification
-	PublicKeyPem string `json:"publicKeyPem"`
+	// PublicKeyPem Public key in PEM format (`BEGIN PUBLIC KEY`) that your JWTs are verified with. Required for every
+	// algorithm except `HS256`, which doesn't accept it. The key must be of the kind the algorithm uses.
+	// RSA keys (`RS*` and `PS*`) must have at least 2048 bits, and must be ordinary RSA keys, not ones
+	// restricted to RSA-PSS.
+	PublicKeyPem *string `json:"publicKeyPem,omitempty"`
+
+	// Secret The secret you sign `HS256` JWTs with. Required for `HS256`; no other algorithm accepts it. It must
+	// be at least 32 bytes long and can't start or end with whitespace. Its bytes are used exactly as you
+	// send them: a base64 or hex string is not decoded. Ampersand stores it encrypted and never returns
+	// it, so save it in your secret manager.
+	Secret *string `json:"secret,omitempty"`
 }
 
-// CreateJWTKeyRequestAlgorithm The cryptographic JWT signing algorithm (currently only RS256 is supported)
+// CreateJWTKeyRequestAlgorithm The algorithm you sign your JWTs with. We recommend `ML-DSA-65` if your JWT library supports it.
+// Only the `ML-DSA` algorithms and `HS256` are post-quantum: the others can be broken by a large
+// enough quantum computer.
 type CreateJWTKeyRequestAlgorithm string
 
 // CustomAuthConnectRequest Request body for the /custom-auth/connect endpoint. The first call supplies the flow inputs; subsequent calls supply sessionId and callbackParams to resume after a redirect.
@@ -2766,7 +2857,7 @@ type JWTKey struct {
 	// Active Whether the JWT key is currently active and can be used for verification
 	Active bool `json:"active"`
 
-	// Algorithm The cryptographic algorithm used
+	// Algorithm The algorithm that JWTs signed with this key use
 	Algorithm JWTKeyAlgorithm `json:"algorithm"`
 
 	// CreateTime Timestamp when the JWT key was created
@@ -2781,14 +2872,14 @@ type JWTKey struct {
 	// ProjectId The project this JWT key belongs to
 	ProjectId openapi_types.UUID `json:"projectId"`
 
-	// PublicKeyPem RSA public key in PEM format
+	// PublicKeyPem Public key in PEM format. Empty for `HS256` keys, whose secret is never returned.
 	PublicKeyPem string `json:"publicKeyPem"`
 
 	// UpdateTime Timestamp when the JWT key was last updated
 	UpdateTime time.Time `json:"updateTime"`
 }
 
-// JWTKeyAlgorithm The cryptographic algorithm used
+// JWTKeyAlgorithm The algorithm that JWTs signed with this key use
 type JWTKeyAlgorithm string
 
 // JWTKeyResponse defines model for JWTKeyResponse.
@@ -3172,7 +3263,7 @@ type PatchJWTKeyRequest struct {
 	// JwtKey Object containing the fields to update with their new values
 	JwtKey PatchJWTKeyRequest_JwtKey `json:"jwtKey"`
 
-	// UpdateMask List of field paths to update (currently supports 'active' and 'name')
+	// UpdateMask List of field paths to update (currently supports 'active' and 'label')
 	UpdateMask []PatchJWTKeyRequestUpdateMask `json:"updateMask"`
 }
 

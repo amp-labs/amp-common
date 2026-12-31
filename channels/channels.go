@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"runtime/debug"
+	"sync/atomic"
 
 	"github.com/amp-labs/amp-common/utils"
 )
@@ -127,6 +128,10 @@ func InfiniteChan[A any]() (chan<- A, <-chan A, func() int) {
 	// Internal queue to store values between receives and sends
 	var inputQueue []A
 
+	// pending mirrors len(inputQueue) for the returned length function, which
+	// runs outside the pump goroutine; inputCh is unbuffered so len(inputCh) is always 0.
+	var pending atomic.Int64
+
 	// Start a goroutine to manage the buffering between input and output
 	go func() {
 		// outCh returns the output channel only when there's data to send
@@ -161,11 +166,13 @@ func InfiniteChan[A any]() (chan<- A, <-chan A, func() int) {
 				} else {
 					// Append received value to queue
 					inputQueue = append(inputQueue, v)
+					pending.Store(int64(len(inputQueue)))
 				}
 			// Send first queued value to output channel
 			case outCh() <- curVal():
 				// Remove sent value from queue
 				inputQueue = inputQueue[1:]
+				pending.Store(int64(len(inputQueue)))
 			}
 		}
 
@@ -174,6 +181,6 @@ func InfiniteChan[A any]() (chan<- A, <-chan A, func() int) {
 	}()
 
 	return inputCh, outputCh, func() int {
-		return len(inputCh)
+		return int(pending.Load())
 	}
 }
